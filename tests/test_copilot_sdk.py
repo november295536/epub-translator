@@ -62,8 +62,8 @@ class FakeSession:
         for handler in self.handlers:
             handler(event)
 
-    async def send_and_wait(self, prompt, timeout):
-        self.prompt, self.timeout = prompt, timeout
+    async def send_and_wait(self, prompt, timeout, **kwargs):
+        self.prompt, self.timeout, self.kwargs = prompt, timeout, kwargs
         self._stop = asyncio.Event()
         self.sent.set()
         return await self.client.respond(self, prompt)

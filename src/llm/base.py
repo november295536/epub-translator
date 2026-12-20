@@ -7,7 +7,7 @@ cannot (see CLIBackend in src/llm/cli.py).
 from __future__ import annotations
 
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import List, Optional, Protocol, Tuple
 
 # The reasoning effort levels both CLIs know, lowest first (each model
@@ -31,6 +31,13 @@ class Usage:
 
 
 @dataclass
+class Image:
+    """An image sent with a request (e.g. a page of a PDF)."""
+    data: bytes
+    mime_type: str                    # e.g. image/png
+
+
+@dataclass
 class LLMRequest:
     system: str                       # stable instructions; backend may cache
     messages: List[Message]           # one message, or three for retry-with-feedback
@@ -39,6 +46,9 @@ class LLMRequest:
     temperature: Optional[float] = None  # hints; ignored if unsupported
     max_output_tokens: Optional[int] = None
     effort: Optional[str] = None      # a level the model accepts; None: pass none
+    # Sent with the last message; only a backend whose capabilities have
+    # `images` takes them (for a model whose ModelInfo has `images`)
+    images: List[Image] = field(default_factory=list)
 
 
 @dataclass
@@ -56,6 +66,7 @@ class Capabilities:
     reports_usage: bool
     sampling_params: bool
     suggested_concurrency: int
+    images: bool = False              # requests may carry images
 
 
 @dataclass
@@ -66,6 +77,8 @@ class ModelInfo:
     # The reasoning effort levels the model accepts (of KNOWN_LEVELS);
     # empty: it cannot be configured, and no level is passed
     efforts: Tuple[str, ...] = ()
+    # The model takes image input (measured: scripts/verify/pdf_image_check.py)
+    images: bool = False
 
 
 class LLMError(Exception):

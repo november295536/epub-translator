@@ -42,7 +42,9 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import base64
 import concurrent.futures
+import dataclasses
 # Imported now so that its exit hook (which shuts the executors down) is
 # registered before this module's, and so runs after it
 import concurrent.futures.thread  # noqa: F401
@@ -81,6 +83,7 @@ MISSING_SDK_MESSAGE = ('找不到 Copilot SDK（Python 套件 microsoft-copilot-
                        '請在專案的虛擬環境執行 pip install -r requirements.txt')
 MISSING_CLI_MESSAGE = ('找不到 copilot 程式：Copilot SDK 以已安裝的 GitHub Copilot CLI 作為執行環境，'
                        '請先安裝 Copilot CLI 並執行 copilot login')
+IMAGES_REFUSED_MESSAGE = '此模型不接受圖片輸入（或未經測試），請改選模型'
 NOT_LOGGED_IN_MESSAGE = f'Copilot SDK 沒有已登入的帳號，{AUTH_HINT}'
 
 # The SDK logs failures it also raises (with tracebacks) and the runtime's
@@ -123,6 +126,18 @@ def session_options(request: LLMRequest) -> dict:
     if request.effort:
         options['inference'] = {'reasoning_effort': request.effort}
     return options
+
+
+def _attachments(request: LLMRequest) -> dict:
+    """The `attachments` argument of `send_and_wait` for the request's
+    images (inline base64 blobs); none without images."""
+    if not request.images:
+        return {}
+    return {'attachments': [
+        {'type': 'blob', 'data': base64.b64encode(image.data).decode('ascii'),
+         'mimeType': image.mime_type,
+         'displayName': f"page-{n}.{image.mime_type.rpartition('/')[2]}"}
+        for n, image in enumerate(request.images, 1)]}
 
 
 def _error(error: Exception, messages: List[str]) -> LLMError:
@@ -279,13 +294,17 @@ class CopilotSDK:
     name = 'copilot-sdk'
     default_model = CopilotCLI.default_model
     auth_hint = AUTH_HINT
-    capabilities = CopilotCLI.capabilities
+    # As copilot-cli's, and images (for the models whose ModelInfo has them)
+    capabilities = dataclasses.replace(CopilotCLI.capabilities, images=True)
 
     def list_models(self) -> List[ModelInfo]:
         return list(MODELS)
 
     def complete(self, request: LLMRequest,
                  cancel: threading.Event) -> LLMResponse:
+        if request.images and not any(m.images for m in MODELS if m.alias == request.model):
+            # Before any call: every call of this model with images would fail alike
+            raise BackendUnavailableError(f'{IMAGES_REFUSED_MESSAGE}：{request.model}')
         if cancel.is_set():
             raise CancelledError('cancelled')
         deadline = time.monotonic() + request.timeout
@@ -352,7 +371,8 @@ class CopilotSDK:
             session.on(record)
             check()  # the caller may have given up while the session was created
             running = True
-            reply = await _until(session.send_and_wait(prompt, timeout=request.timeout), stop)
+            reply = await _until(session.send_and_wait(
+                prompt, timeout=request.timeout, **_attachments(request)), stop)
             running = False  # raised: aborted (a timeout leaves the turn running)
         except Exception as e:
             raise _error(e, messages)

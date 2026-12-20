@@ -42,6 +42,9 @@ UNKNOWN_OPTION_PATTERN = re.compile(r'unknown option|unrecogni[sz]ed (?:option|a
 # Claude through --system-prompt, Copilot through its plugin (copilot_cli.py)
 SYSTEM_PROMPT = '你是一位專業的英文翻譯。'
 
+# A request with images on a backend that cannot send them
+IMAGES_NEED_SDK_MESSAGE = '圖片輸入需要 copilot-sdk 後端（此後端不傳送圖片）'
+
 # Start errors caused by a temporary shortage of system resources
 RESOURCE_ERRNOS = (errno.EAGAIN, errno.ENOMEM, errno.EMFILE, errno.ENFILE)
 
@@ -195,6 +198,9 @@ class CLIBackend:
 
     def complete(self, request: LLMRequest,
                  cancel: threading.Event) -> LLMResponse:
+        if request.images:
+            # No CLI backend passes images: every such call would fail alike
+            raise BackendUnavailableError(f'{self.name}: {IMAGES_NEED_SDK_MESSAGE}')
         prompt = flatten_prompt(request)
         cmd = self.build_command(prompt, request)
         try:

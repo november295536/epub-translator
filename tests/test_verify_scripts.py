@@ -5537,7 +5537,8 @@ class UnexpectedProcess(BaseException):
 # The measuring scripts that import run_process by name: the suite's guard
 # (conftest.no_real_model_calls) replaces src.llm.cli.run_process, not
 # these copies
-MEASURING_SCRIPTS = (overhead, copilot_overhead, effort_check)
+image_check = _load('pdf_image_check')
+MEASURING_SCRIPTS = (overhead, copilot_overhead, effort_check, image_check)
 
 
 @pytest.fixture(autouse=True)
@@ -6182,3 +6183,116 @@ class TestPhase12SdkCheck:
         doc = ' '.join(sdk_check.__doc__.split())
         assert 'Makes REAL model calls' in doc
         assert 'It prints no account data' in doc
+
+
+# --- Image input script ------------------------------------------------------
+
+
+class TestPdfImageCheck:
+    """scripts/verify/pdf_image_check.py without a model call: the image,
+    the classification and the report (the backend's complete stubbed)."""
+
+    def test_png(self):
+        import struct
+        import zlib
+        data = image_check.text_png('B', scale=2, margin=1)
+        assert data[:8] == b'\x89PNG\r\n\x1a\n'
+        length, kind = struct.unpack('>I4s', data[8:16])
+        width, height, depth, colour = struct.unpack('>IIBB', data[16:26])
+        assert (kind, length, depth, colour) == (b'IHDR', 13, 8, 2)
+        # 1 + 5 + 1 + 1 font pixels wide, 1 + 7 + 1 high, each 2x2
+        assert (width, height) == (16, 18)
+        start = data.index(b'IDAT') + 4
+        raw = zlib.decompress(data[start:data.index(b'IEND') - 8])
+        assert len(raw) == height * (1 + 3 * width)
+        rows = [raw[r * (1 + 3 * width) + 1:(r + 1) * (1 + 3 * width)] for r in range(height)]
+        assert rows[0] == image_check.PAPER * width
+        # the first row of B: 11110, after one font pixel of margin
+        assert rows[2][:3 * 2] == image_check.PAPER * 2
+        assert rows[2][3 * 2:3 * 4] == image_check.INK * 2
+        assert rows[2][3 * 10:3 * 12] == image_check.PAPER * 2
+
+    @pytest.mark.parametrize('reply, result', [
+        ('BLUE 7419', 'correct'), ('The image says: blue 7419.', 'correct'),
+        ('BLUE 749', 'misread'), ('GREEN 7419', 'misread'),
+        ('7 4 1 9', 'ignored'), ('I see no image.', 'ignored'), ('', 'ignored'),
+    ])
+    def test_classify(self, reply, result):
+        assert image_check.classify(reply) == result
+
+    def _run(self, monkeypatch, tmp_path, capsys, replies, leave=False):
+        from src.llm import LLMResponse, Usage
+        state = tmp_path / 'state'
+        state.mkdir()
+        (state / 'old').mkdir()
+        monkeypatch.setattr(image_check, 'SESSION_STATE', str(state))
+        monkeypatch.setattr(image_check, 'run_process', lambda cmd, **k: SimpleNamespace(
+            stdout='GitHub Copilot CLI 9.9.9.\nmore\n', returncode=0))
+        seen = []
+
+        def complete(backend, request, cancel):
+            seen.append(request)
+            if leave:
+                (state / request.model).mkdir()
+            reply = replies[request.model]
+            if isinstance(reply, Exception):
+                raise reply
+            return LLMResponse(reply, 'complete', Usage(12, 3), request.model)
+
+        monkeypatch.setattr(image_check.copilot_sdk.CopilotSDK, 'complete', complete)
+        code = image_check.main(['--models', *replies])
+        return code, capsys.readouterr().out, seen
+
+    def test_report(self, monkeypatch, tmp_path, capsys):
+        from src.llm import BackendUnavailableError, copilot_sdk
+        recorded = copilot_sdk.MODELS
+        code, out, seen = self._run(monkeypatch, tmp_path, capsys, {
+            'claude-haiku-5.5': 'BLUE 7419', 'gpt-6-luna': 'BLUE 749',
+            'grok-4.6': BackendUnavailableError('x' * 200 + 'Model "grok-4.6" is not available.')})
+        assert code == 0
+        assert 'Copilot CLI: GitHub Copilot CLI 9.9.9.' in out
+        assert 'more' not in out
+        lines = out.splitlines()
+        assert any(line.split()[:2] == ['claude-haiku-5.5', 'correct'] and line.split()[3] == '12'
+                   for line in lines)
+        assert any(line.split()[:2] == ['gpt-6-luna', 'misread'] for line in lines)
+        error = next(line for line in lines if line.startswith('grok-4.6'))
+        assert error.split()[1] == 'error' and error.split()[3] == '-'
+        assert 'BackendUnavailableError: …' in error and error.endswith('is not available.')
+        assert 'x' * 81 not in error
+        assert 'session folders: 1 before, 0 new left after' in out
+        # every call carried the image, with the prompt; the refusal was lifted only meanwhile
+        assert all(r.images[0].data == image_check.text_png() and r.images[0].mime_type
+                   == 'image/png' and r.messages[0].content == image_check.PROMPT
+                   and r.timeout == 120 for r in seen)
+        assert copilot_sdk.MODELS is recorded
+
+    def test_session_left_fails(self, monkeypatch, tmp_path, capsys):
+        code, out, _ = self._run(monkeypatch, tmp_path, capsys,
+                                 {'claude-haiku-5.5': 'BLUE 7419'}, leave=True)
+        assert code == 1
+        assert '1 new left after' in out
+
+    def test_refusal_lifted_during_the_calls(self, monkeypatch, tmp_path, capsys):
+        """A model recorded without images is still called (the backend's
+        own complete, with its refusal check)."""
+        from src.llm import copilot_sdk
+        calls = []
+        monkeypatch.setattr(image_check, 'SESSION_STATE', str(tmp_path / 'none'))
+        monkeypatch.setattr(image_check, 'run_process', lambda cmd, **k: SimpleNamespace(
+            stdout='', returncode=3))
+        monkeypatch.setattr(copilot_sdk._runtime, 'submit',
+                            lambda coro, stop: calls.append(1) or coro.close() or _done('OK'))
+        assert image_check.main(['--models', 'grok-4.6']) == 0
+        out = capsys.readouterr().out
+        assert calls == [1]
+        assert 'Copilot CLI: unknown (exit 3)' in out
+        assert 'session folders: 0 before' in out
+
+
+def _done(text):
+    import concurrent.futures
+    from src.llm import LLMResponse
+    future = concurrent.futures.Future()
+    future.set_result(LLMResponse(text, 'complete', None, 'm'))
+    return future

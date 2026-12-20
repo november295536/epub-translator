@@ -39,7 +39,7 @@ _TEXT_FIELDS = frozenset({'ts', 'run', 'source', 'event', 'mode', 'backend', 'mo
 _NUMBER_FIELDS = frozenset({'v', 'workers', 'segments', 'timeout', 'attempt', 'seconds',
                             'tokens_in', 'tokens_out', 'chars_in', 'chars_out', 'calls',
                             'translated', 'failed', 'dropped', 'completed', 'resume_in',
-                            'terms', 'added'})
+                            'terms', 'added', 'images', 'image_bytes'})
 _FLAG_FIELDS = frozenset({'split'})
 _CODE_LIST_FIELDS = frozenset({'issues', 'warnings'})
 FIELDS = _TEXT_FIELDS | _NUMBER_FIELDS | _FLAG_FIELDS | _CODE_LIST_FIELDS

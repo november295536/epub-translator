@@ -2486,7 +2486,8 @@ class TestBackendModels:
         with use_fake_backend(fake):
             data = client.get(f'/api/projects/{PROJECT_NAME}/model').get_json()
             assert data['available'] == [{'alias': 'fake-model', 'label': 'Fake',
-                                          'description': '', 'efforts': []}]
+                                          'description': '', 'efforts': [],
+                                          'images': False}]
             assert client.put(f'/api/projects/{PROJECT_NAME}/model',
                               json={'model': 'sonnet'}).status_code == 400
             assert client.put(f'/api/projects/{PROJECT_NAME}/model',
