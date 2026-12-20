@@ -6215,8 +6215,10 @@ class TestPdfImageCheck:
     @pytest.mark.parametrize('reply, result', [
         ('BLUE 7419', 'correct'), ('The image says: blue 7419.', 'correct'),
         ('BLUE 749', 'misread'), ('GREEN 7419', 'misread'),
-        ('7 4 1 9', 'ignored'), ('I see no image.', 'ignored'), ('', 'ignored'),
+        ('7 4 1 9', 'misread'), ('I see no image.', 'ignored'), ('', 'ignored'),
         ('Blue sky', 'misread'), ('GREEN 7400', 'misread'),
+        ('BLUE 74190', 'misread'), ('BLUEISH 7419', 'misread'), ('BLUE\n  7 4 1 9', 'correct'),
+        ('blue, 7419!', 'correct'), ('1974', 'ignored'), ('BLUE7419', 'ignored'),
     ])
     def test_classify(self, reply, result):
         assert image_check.classify(reply) == result
@@ -6274,12 +6276,13 @@ class TestPdfImageCheck:
 
         monkeypatch.setattr(image_check.copilot_sdk.CopilotSDK, 'complete', complete)
         assert image_check.measure('m1', image, 45) == {
-            'model': 'm1', 'result': 'correct', 'seconds': 2.5, 'tokens_in': None, 'error': ''}
+            'model': 'm1', 'result': 'correct', 'seconds': 2.5, 'tokens_in': None, 'error': '',
+            'reason': None}
         assert seen[0] == LLMRequest(system='', messages=[Message('user', image_check.PROMPT)],
                                      model='m1', timeout=45, images=[image])
         assert image_check.measure('m2', image, 45) == {
             'model': 'm2', 'result': 'error', 'seconds': 1.0, 'tokens_in': None,
-            'error': 'TransientError: …' + 'e' * 77 + 'END'}
+            'error': 'TransientError (other)', 'reason': 'other'}
 
     def _run(self, monkeypatch, tmp_path, capsys, replies, leave=False, argv=None):
         from src.llm import LLMResponse, Usage
@@ -6319,8 +6322,8 @@ class TestPdfImageCheck:
         assert any(line.split()[:2] == ['gpt-6-luna', 'misread'] for line in lines)
         error = next(line for line in lines if line.startswith('grok-4.6'))
         assert error.split()[1] == 'error' and error.split()[3] == '-'
-        assert 'BackendUnavailableError: …' in error and error.endswith('is not available.')
-        assert 'x' * 81 not in error
+        assert error.endswith('  BackendUnavailableError (model_unavailable)')
+        assert 'xx' not in out
         assert 'session folders: 1 before, 0 new left after' in out
         # every call carried the image, with the prompt; the refusal was lifted only meanwhile
         assert all(r.images[0].data == image_check.text_png() and r.images[0].mime_type
@@ -6347,26 +6350,55 @@ class TestPdfImageCheck:
         assert code == 1
         assert '1 new left after' in out
 
+    @pytest.mark.parametrize('errors, code', [
+        ({'gpt-6-luna': 'auth'}, 1),               # a login failure never passes
+        ({'gpt-6-luna': 'other'}, 1),
+        ({'gpt-6-luna': 'unavailable', 'claude-haiku-5.5': 'unavailable'}, 1),  # none answered
+        ({'gpt-6-luna': 'unavailable'}, 0),
+    ])
+    def test_exit_code(self, monkeypatch, tmp_path, capsys, errors, code):
+        from src.llm import AuthError, BackendUnavailableError, TransientError
+        made = {'auth': lambda: AuthError('not logged in, see /Users/someone'),
+                'other': lambda: TransientError('broken'),
+                'unavailable': lambda: BackendUnavailableError('Model "m" is not available.')}
+        replies = {'claude-haiku-5.5': 'BLUE 7419', 'gpt-6-luna': 'BLUE 7419'}
+        replies.update({m: made[kind]() for m, kind in errors.items()})
+        result, out, _ = self._run(monkeypatch, tmp_path, capsys, replies)
+        assert result == code
+        assert '/Users/someone' not in out
+
+    def test_reason(self):
+        from src.llm import AuthError, BackendUnavailableError
+        assert image_check.reason(BackendUnavailableError('Model "x" is not available')) == \
+            'model_unavailable'
+        assert image_check.reason(BackendUnavailableError('no copilot program')) == 'other'
+        assert image_check.reason(ValueError('Model "x" is not available')) == 'other'
+        assert image_check.reason(AuthError('x')) == 'auth'
+
     def test_refusal_lifted_during_the_calls(self, monkeypatch, tmp_path, capsys):
-        """A model recorded without images is still called (the backend's
-        own complete, with its refusal check)."""
+        """A model recorded without images is called all the same, through
+        the backend's own complete (fake SDK client), with the image; the
+        client is stopped before the folders are counted."""
+        import base64
         from src.llm import copilot_sdk
-        calls = []
+        from tests.test_copilot_sdk import FakeClient, _event
+
+        async def respond(session, prompt):
+            return _event('assistant.message', content='BLUE 7419')
+
+        fake = FakeClient(respond=respond)
+        monkeypatch.setattr(copilot_sdk, '_new_client', lambda: fake)
         monkeypatch.setattr(image_check, 'SESSION_STATE', str(tmp_path / 'none'))
         monkeypatch.setattr(image_check, 'run_process', lambda cmd, **k: SimpleNamespace(
             stdout='', returncode=3))
-        monkeypatch.setattr(copilot_sdk._runtime, 'submit',
-                            lambda coro, stop: calls.append(1) or coro.close() or _done('OK'))
         assert image_check.main(['--models', 'grok-4.6']) == 0
         out = capsys.readouterr().out
-        assert calls == [1]
+        assert any(line.split()[:2] == ['grok-4.6', 'correct'] for line in out.splitlines())
+        (session,) = fake.sessions
+        assert session.options['model'] == 'grok-4.6'
+        [attachment] = session.kwargs['attachments']
+        assert base64.b64decode(attachment['data']) == image_check.text_png()
+        assert ('stop',) in fake.log  # the client was stopped (as at exit)
+        assert copilot_sdk._runtime._closed
         assert 'Copilot CLI: unknown (exit 3)' in out
         assert 'session folders: 0 before' in out
-
-
-def _done(text):
-    import concurrent.futures
-    from src.llm import LLMResponse
-    future = concurrent.futures.Future()
-    future.set_result(LLMResponse(text, 'complete', None, 'm'))
-    return future

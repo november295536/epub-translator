@@ -302,14 +302,18 @@ class CopilotSDK:
 
     def complete(self, request: LLMRequest,
                  cancel: threading.Event) -> LLMResponse:
-        if request.images and not any(m.images for m in MODELS if m.alias == request.model):
-            # Before any call: every call of this model with images would fail alike
-            raise BackendUnavailableError(f'{IMAGES_REFUSED_MESSAGE}：{request.model}')
         if cancel.is_set():
             raise CancelledError('cancelled')
+        model = request.model or self.default_model  # none named: the default
+        if request.images and not any(m.images for m in MODELS if m.alias == model):
+            # Before any call: every call of this model with images would fail alike
+            raise BackendUnavailableError(f'{IMAGES_REFUSED_MESSAGE}：{model}')
+        # Built here, so a bad image fails before any session
+        extra = _attachments(request)
         deadline = time.monotonic() + request.timeout
         stop = asyncio.Event()
-        future = _runtime.submit(self._turn(request, flatten_prompt(request), stop, cancel), stop)
+        future = _runtime.submit(
+            self._turn(request, flatten_prompt(request), stop, cancel, extra), stop)
         try:
             while True:
                 try:
@@ -334,11 +338,12 @@ class CopilotSDK:
             _runtime.stop_turn(stop)
 
     async def _turn(self, request: LLMRequest, prompt: str, stop: asyncio.Event,
-                    cancel: threading.Event) -> LLMResponse:
+                    cancel: threading.Event, extra: Optional[dict] = None) -> LLMResponse:
         """One request in a fresh session, deleted afterwards (also when
         `stop` is set: the turn is aborted first). The caller's `cancel` is
         checked too before each step (`stop` follows it only at the caller's
-        next poll). Raises only LLMErrors."""
+        next poll). `extra`: further arguments of `send_and_wait` (the
+        attachments). Raises only LLMErrors."""
         usages, messages = [], []
         idle = asyncio.Event()
 
@@ -372,7 +377,7 @@ class CopilotSDK:
             check()  # the caller may have given up while the session was created
             running = True
             reply = await _until(session.send_and_wait(
-                prompt, timeout=request.timeout, **_attachments(request)), stop)
+                prompt, timeout=request.timeout, **(extra or {})), stop)
             running = False  # raised: aborted (a timeout leaves the turn running)
         except Exception as e:
             raise _error(e, messages)

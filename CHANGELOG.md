@@ -11,11 +11,12 @@ Newest first. Each pull request that changes `src/`, `translate.py` or
   whose `ModelInfo.images` is set (measured with
   `scripts/verify/pdf_image_check.py`, Copilot CLI 1.0.128); other models
   and the `claude-cli` / `copilot-cli` backends refuse a request with images
-  before any call (`BackendUnavailableError`). `Capabilities.images` tells
-  which backends take them.
+  before any call (`BackendUnavailableError`; a cancel already set comes
+  first). `Capabilities.images` tells which backends take them; the models
+  of `GET …/model` carry `images` per backend (`copilot-cli` lists none).
 - Event record: a `call` with images gets `images` (count) and
-  `image_bytes` (total bytes); never the image itself.
-- `.gitignore`: `*.pdf` and `test-pdfs/`.
+  `image_bytes` (total bytes, integers); never the image itself.
+- `.gitignore`: PDFs (any case) and `test-pdfs/`.
 
 ## 2.0.1
 

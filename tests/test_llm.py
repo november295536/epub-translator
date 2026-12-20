@@ -333,7 +333,7 @@ class TestInterfaceDetails:
         assert fake.capabilities == Capabilities(
             separate_system=True, multi_turn=True, reports_usage=True,
             sampling_params=True, suggested_concurrency=4, images=True)
-        assert fake.list_models() == [ModelInfo('fake-model', 'Fake', '')]
+        assert fake.list_models() == [ModelInfo('fake-model', 'Fake', '', images=True)]
         from src.llm.fake import FakeBackendExhausted
         with pytest.raises(FakeBackendExhausted, match='^FakeBackend: no scripted reply left$'):
             fake.complete(_request(), threading.Event())

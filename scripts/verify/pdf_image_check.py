@@ -11,17 +11,20 @@ delete) with the image and a prompt asking what text it shows. Every model
 is called, also those whose ModelInfo says it takes no images (the
 backend's refusal is lifted for the measurement only).
 
-Classified per model:
-  - `correct`: the reply contains the number and the word of EXPECTED;
-  - `misread`: it contains one of them or the number's first two digits
-    (the image was seen; small pixel text is read wrongly now and then: a
-    model that misreads still takes images);
+Classified per model (the reply's whitespace normalised, digits separated
+by spaces joined, tokens matched whole):
+  - `correct`: the reply has the word and the number of EXPECTED;
+  - `misread`: it has the word, or a number starting with the number's first
+    two digits (the image was seen; small pixel text is read wrongly now and
+    then: a model that misreads still takes images);
   - `ignored`: a reply without any of them (the image was not seen; such a
     model does NOT count as taking images);
-  - `error`: the call raised (its class, and the end of its message,
-    which the backend has already redacted).
+  - `error`: the call raised: its class and a reason from a closed set
+    (`model_unavailable`, `auth`, `other`; never the message, which can
+    hold paths).
 
-Before and after the calls it counts the folders in
+Before and after the calls (after the SDK client is stopped, as at
+interpreter exit, so a late delete is not counted) it counts the folders in
 `~/.copilot/session-state/` and reports how many new ones are left (each
 session should be deleted; another Copilot program running at the same time
 can add folders too). It prints the Copilot CLI version (`copilot
@@ -32,8 +35,9 @@ It writes no file.
 Usage:
     python3 scripts/verify/pdf_image_check.py [--models claude-sonnet-5.5 ...] [--timeout 120]
 
-Exit code: 0 when every call was made and classified and no session folder
-was left, 1 otherwise; 2 for invalid options.
+Exit code: 0 when at least one model answered, every error is
+`model_unavailable` and no session folder was left; 1 otherwise (e.g. a run
+that fails on login); 2 for invalid options.
 """
 
 from __future__ import annotations
@@ -41,6 +45,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import os
+import re
 import struct
 import sys
 import tempfile
@@ -51,7 +56,7 @@ import zlib
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 sys.path.insert(0, ROOT)
 
-from src.llm import Image, LLMRequest, Message  # noqa: E402
+from src.llm import AuthError, BackendUnavailableError, Image, LLMRequest, Message  # noqa: E402
 from src.llm import copilot_cli, copilot_sdk  # noqa: E402
 from src.llm.cli import run_process  # noqa: E402
 
@@ -94,16 +99,37 @@ def text_png(text: str = EXPECTED, scale: int = 8, margin: int = 2) -> bytes:
             + chunk(b'IDAT', zlib.compress(raw, 9)) + chunk(b'IEND', b''))
 
 
+def tokens(reply: str) -> list:
+    """The reply's words and numbers, upper case; digits separated by
+    spaces only (`7 4 1 9`) form one number."""
+    text = re.sub(r'(?<=\d) +(?=\d)', '', ' '.join(reply.upper().split()))
+    return re.findall(r'[A-Z0-9]+', text)
+
+
 def classify(reply: str) -> str:
-    """`correct` when the reply names both parts of EXPECTED; `misread` when
-    it names one of them, or the number's first two digits (the image was
-    seen, read wrongly); else `ignored`."""
+    """`correct` when the reply has both tokens of EXPECTED (whole tokens:
+    74190 is not 7419); `misread` when it has the word, or a number that
+    starts with the number's first two digits (the image was seen, read
+    wrongly); else `ignored`."""
     word, number = EXPECTED.split()
-    if word in reply.upper() and number in reply:
+    found = tokens(reply)
+    if word in found and number in found:
         return 'correct'
-    if word in reply.upper() or number[:2] in reply:
+    if word in found or any(t.isdigit() and t.startswith(number[:2]) for t in found):
         return 'misread'
     return 'ignored'
+
+
+def reason(error: Exception) -> str:
+    """Why a call failed, from a closed set (never the message itself, which
+    can hold paths): `model_unavailable` (the model is not offered to the
+    account), `auth`, else `other`."""
+    if isinstance(error, BackendUnavailableError) and \
+            copilot_cli._UNAVAILABLE_PATTERN.search(str(error)):
+        return 'model_unavailable'
+    if isinstance(error, AuthError):
+        return 'auth'
+    return 'other'
 
 
 def session_folders() -> set:
@@ -132,10 +158,12 @@ def measure(model: str, image: Image, timeout: float) -> dict:
         response = copilot_sdk.CopilotSDK().complete(request, threading.Event())
     except Exception as e:  # noqa: BLE001 - every error is a result here
         return {'model': model, 'result': 'error', 'seconds': time.monotonic() - started,
-                'tokens_in': None, 'error': f'{type(e).__name__}: …{str(e)[-80:]}'}
+                'tokens_in': None, 'error': f'{type(e).__name__} ({reason(e)})',
+                'reason': reason(e)}
     return {'model': model, 'result': classify(response.text),
             'seconds': time.monotonic() - started,
-            'tokens_in': response.usage.input_tokens if response.usage else None, 'error': ''}
+            'tokens_in': response.usage.input_tokens if response.usage else None, 'error': '',
+            'reason': None}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -156,6 +184,9 @@ def main(argv: list[str] | None = None) -> int:
         results = [measure(model, image, args.timeout) for model in args.models]
     finally:
         copilot_sdk.MODELS = recorded
+    # As at interpreter exit: the turns still running abort and delete their
+    # sessions first, so a late delete is not counted as left
+    copilot_sdk._runtime.close()
     left = len(session_folders() - before)
 
     print(f'\n{"model":<20} {"result":<13} {"seconds":>8} {"tokens in":>10}  error')
@@ -163,7 +194,9 @@ def main(argv: list[str] | None = None) -> int:
         tokens = '-' if r['tokens_in'] is None else str(r['tokens_in'])
         print(f'{r["model"]:<20} {r["result"]:<13} {r["seconds"]:8.1f} {tokens:>10}  {r["error"]}')
     print(f'\nsession folders: {len(before)} before, {left} new left after')
-    return 0 if results and not left else 1
+    answered = any(r['result'] != 'error' for r in results)
+    other = [r for r in results if r['result'] == 'error' and r['reason'] != 'model_unavailable']
+    return 0 if answered and not other and not left else 1
 
 
 if __name__ == '__main__':

@@ -40,6 +40,7 @@ which Copilot rejected the extension's system message
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import re
@@ -60,7 +61,8 @@ from src.llm.cli import (
 # with each model, probed without a model call (plan/03-acceptance-log.md,
 # Phase 10, review round 1); no command lists them and they can change with
 # the CLI. Claude Haiku 4.5 takes none.
-# Images (`images=True`): the model read a generated PNG through copilot-sdk
+# Images (`images=True`, the SDK backend's list; copilot-cli lists them all
+# without): the model read a generated PNG through copilot-sdk
 # (scripts/verify/pdf_image_check.py, Copilot CLI 1.0.128); every model
 # that answered saw the image. gemini-4-argon, gemini-3.8-flash and
 # grok-4.6 were not available to the account then ("Model ... is not
@@ -221,7 +223,8 @@ class CopilotCLI(CLIBackend):
     )
 
     def list_models(self) -> List[ModelInfo]:
-        return list(MODELS)
+        # This backend sends no images (copilot-sdk does, for the models of MODELS that take them)
+        return [dataclasses.replace(m, images=False) for m in MODELS]
 
     def build_command(self, prompt: str, request: LLMRequest) -> List[str]:
         cmd = ['copilot', '-p', prompt]

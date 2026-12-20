@@ -199,6 +199,8 @@ class CLIBackend:
     def complete(self, request: LLMRequest,
                  cancel: threading.Event) -> LLMResponse:
         if request.images:
+            if cancel.is_set():
+                raise CancelledError('cancelled')
             # No CLI backend passes images: every such call would fail alike
             raise BackendUnavailableError(f'{self.name}: {IMAGES_NEED_SDK_MESSAGE}')
         prompt = flatten_prompt(request)

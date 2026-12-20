@@ -41,7 +41,7 @@ class FakeBackend:
         self._lock = threading.Lock()
 
     def list_models(self) -> List[ModelInfo]:
-        return [ModelInfo('fake-model', 'Fake', '')]
+        return [ModelInfo('fake-model', 'Fake', '', images=True)]
 
     def complete(self, request: LLMRequest,
                  cancel: threading.Event) -> LLMResponse:

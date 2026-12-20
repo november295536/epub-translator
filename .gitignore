@@ -36,6 +36,6 @@ uploads/
 logs/
 
 # PDFs (real books lie in the checkout for testing): never commit one
-*.pdf
+*.[pP][dD][fF]
 # Local PDF test books (copyrighted, never commit)
 test-pdfs/

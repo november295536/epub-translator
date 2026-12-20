@@ -39,10 +39,12 @@ _TEXT_FIELDS = frozenset({'ts', 'run', 'source', 'event', 'mode', 'backend', 'mo
 _NUMBER_FIELDS = frozenset({'v', 'workers', 'segments', 'timeout', 'attempt', 'seconds',
                             'tokens_in', 'tokens_out', 'chars_in', 'chars_out', 'calls',
                             'translated', 'failed', 'dropped', 'completed', 'resume_in',
-                            'terms', 'added', 'images', 'image_bytes'})
+                            'terms', 'added'})
+# Counts of a call's images: integers (images at least 1 when present)
+_IMAGE_FIELDS = {'images': 1, 'image_bytes': 0}  # field -> least value
 _FLAG_FIELDS = frozenset({'split'})
 _CODE_LIST_FIELDS = frozenset({'issues', 'warnings'})
-FIELDS = _TEXT_FIELDS | _NUMBER_FIELDS | _FLAG_FIELDS | _CODE_LIST_FIELDS
+FIELDS = _TEXT_FIELDS | _NUMBER_FIELDS | _FLAG_FIELDS | _CODE_LIST_FIELDS | set(_IMAGE_FIELDS)
 
 
 def shape_problem(record) -> str | None:
@@ -65,6 +67,9 @@ def shape_problem(record) -> str | None:
             ok = isinstance(value, (int, float)) and not isinstance(value, bool)
         elif key in _FLAG_FIELDS:
             ok = isinstance(value, bool)
+        elif key in _IMAGE_FIELDS:
+            ok = (isinstance(value, int) and not isinstance(value, bool)
+                  and value >= _IMAGE_FIELDS[key])
         elif key in _CODE_LIST_FIELDS:
             ok = isinstance(value, list) and all(isinstance(c, str) for c in value)
         else:
