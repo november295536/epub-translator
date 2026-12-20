@@ -6218,7 +6218,9 @@ class TestPdfImageCheck:
         ('7 4 1 9', 'misread'), ('I see no image.', 'ignored'), ('', 'ignored'),
         ('Blue sky', 'misread'), ('GREEN 7400', 'misread'),
         ('BLUE 74190', 'misread'), ('BLUEISH 7419', 'misread'), ('BLUE\n  7 4 1 9', 'correct'),
-        ('blue, 7419!', 'correct'), ('1974', 'ignored'), ('BLUE7419', 'ignored'),
+        ('blue, 7419!', 'correct'), ('1974', 'ignored'), ('BLUE7419', 'correct'),
+        ('BLUE 7419\n2 lines', 'correct'), ('BLUE 741\n9', 'misread'), ('BLUE 74 19', 'misread'),
+        ('BLUE 7  4 1 9', 'misread'),
     ])
     def test_classify(self, reply, result):
         assert image_check.classify(reply) == result
@@ -6253,6 +6255,14 @@ class TestPdfImageCheck:
         monkeypatch.setattr(image_check, 'run_process', lambda cmd, **k: calls.append((cmd, k))
                             or SimpleNamespace(stdout='\nCLI 1.2.3\n', returncode=0))
         assert image_check.copilot_version() == 'CLI 1.2.3'
+        for stdout, code in (('GitHub Copilot CLI 1.0.128.\n', 1), ('/Users/x/secret\n', 0),
+                             ('', 0), ('error: 1.2.3 at /home/x/y\n', 0)):
+            monkeypatch.setattr(image_check, 'run_process', lambda cmd, s=stdout, c=code, **k:
+                                SimpleNamespace(stdout=s, returncode=c))
+            assert image_check.copilot_version() == f'unknown (exit {code})'
+        monkeypatch.setattr(image_check, 'run_process', lambda cmd, **k: SimpleNamespace(
+            stdout='GitHub Copilot CLI 1.0.128.\nRun copilot update\n', returncode=0))
+        assert image_check.copilot_version() == 'GitHub Copilot CLI 1.0.128.'
         assert calls == [(['copilot', '--version'],
                           {'timeout': 30, 'cwd': tempfile.gettempdir(), 'env': dict(os.environ)})]
 
@@ -6366,6 +6376,61 @@ class TestPdfImageCheck:
         result, out, _ = self._run(monkeypatch, tmp_path, capsys, replies)
         assert result == code
         assert '/Users/someone' not in out
+
+    @pytest.mark.parametrize('value', ['29', '0', '-5', 'x', '30.5'])
+    def test_timeout_refused(self, value, capsys):
+        with pytest.raises(SystemExit) as raised:
+            image_check.main(['--timeout', value])
+        assert raised.value.code == 2
+
+    def test_timeout_least(self):
+        assert image_check.timeout_seconds('30') == 30
+
+    @pytest.mark.parametrize('reply', ['', '  \n '])
+    def test_empty_reply_fails(self, monkeypatch, tmp_path, capsys, reply):
+        code, out, _ = self._run(monkeypatch, tmp_path, capsys,
+                                 {'claude-haiku-5.5': 'BLUE 7419', 'gpt-6-luna': reply})
+        assert code == 1
+        row = next(line for line in out.splitlines() if line.startswith('gpt-6-luna'))
+        assert row.split()[1] == 'error' and row.endswith('  empty reply (no_reply)')
+        assert row.split()[3] == '12'
+
+    def test_unreadable_session_folder_fails(self, monkeypatch, tmp_path, capsys):
+        def unreadable(path):
+            raise PermissionError(13, 'denied', path)
+        monkeypatch.setattr(image_check.os, 'listdir', unreadable)
+        code, out, _ = self._run(monkeypatch, tmp_path, capsys, {'claude-haiku-5.5': 'BLUE 7419'})
+        assert code == 1
+        assert 'session folders: the folder could not be read' in out
+        assert str(tmp_path) not in out
+
+    def test_missing_session_folder_is_empty(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(image_check, 'SESSION_STATE', str(tmp_path / 'none'))
+        assert image_check.session_folders() == set()
+
+    def test_client_stopped_before_the_count(self, monkeypatch, tmp_path, capsys):
+        """A folder the runtime removes only when the client stops (a late
+        delete) is not counted as left."""
+        from src.llm import copilot_sdk
+        from tests.test_copilot_sdk import FakeClient, _event
+        state = tmp_path / 'state'
+        state.mkdir()
+
+        class LateDelete(FakeClient):
+            async def stop(self):
+                (state / 'late').rmdir()
+                await super().stop()
+
+        async def respond(session, prompt):
+            (state / 'late').mkdir()
+            return _event('assistant.message', content='BLUE 7419')
+
+        monkeypatch.setattr(copilot_sdk, '_new_client', lambda: LateDelete(respond=respond))
+        monkeypatch.setattr(image_check, 'SESSION_STATE', str(state))
+        monkeypatch.setattr(image_check, 'run_process', lambda cmd, **k: SimpleNamespace(
+            stdout='', returncode=0))
+        assert image_check.main(['--models', 'claude-haiku-5.5']) == 0
+        assert 'session folders: 0 before, 0 new left after' in capsys.readouterr().out
 
     def test_reason(self):
         from src.llm import AuthError, BackendUnavailableError

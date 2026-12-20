@@ -108,8 +108,11 @@ class TestCopilotSDK:
         assert made == []
 
     def test_no_model_means_the_default(self, client, monkeypatch):  # noqa: F811
-        CopilotSDK().complete(_req(model='', images=[PNG]), threading.Event())
+        response = CopilotSDK().complete(_req(model='', images=[PNG]), threading.Event())
         assert len(client.sessions) == 1  # the default model takes images
+        # the session runs the default model measured, not the runtime's own
+        assert client.sessions[0].options['model'] == CopilotSDK.default_model
+        assert response.model == CopilotSDK.default_model
         monkeypatch.setattr(CopilotSDK, 'default_model', 'gemini-4-argon')
         with pytest.raises(BackendUnavailableError) as raised:
             CopilotSDK().complete(_req(model='', images=[PNG]), threading.Event())
@@ -124,6 +127,25 @@ class TestCopilotSDK:
         cancel.set()
         with pytest.raises(CancelledError):
             CopilotSDK().complete(_req(model=model, images=[PNG]), cancel)
+        assert made == []
+
+    @pytest.mark.parametrize('image', [Image(b'', 'image/png'), Image(b'%PDF', 'application/pdf'),
+                                       Image(b'x', 'text/plain'), Image(b'x', '')])
+    def test_not_an_image_refused_before_any_client(self, monkeypatch, image):
+        made = []
+        monkeypatch.setattr(copilot_sdk, '_new_client', lambda: made.append(1))
+        with pytest.raises(ValueError, match='^not an image: '):
+            CopilotSDK().complete(_req(images=[PNG, image]), threading.Event())
+        assert made == []
+
+    def test_expired_request_never_submitted(self, monkeypatch):
+        from src.llm import CallTimeoutError
+        made = []
+        monkeypatch.setattr(copilot_sdk, '_new_client', lambda: made.append(1))
+        request = _req(images=[PNG])
+        request.timeout = 0
+        with pytest.raises(CallTimeoutError):
+            CopilotSDK().complete(request, threading.Event())
         assert made == []
 
     def test_bad_image_fails_before_any_session(self, monkeypatch):

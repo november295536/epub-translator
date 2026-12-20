@@ -611,7 +611,7 @@ class TestNothingCutShort:
         """The reply is there (the wait for it is long, the fake answers at
         once), but the clock says the deadline passed: refused."""
         monkeypatch.setattr(copilot_sdk, 'POLL_SECONDS', WAIT)
-        clock = iter([0.0, 0.0])
+        clock = iter([0.0, 0.0, 0.0])  # entry, before submitting, the result
         monkeypatch.setattr(copilot_sdk, 'time', SimpleNamespace(
             monotonic=lambda: next(clock, 1000.0)))
         started = time.monotonic()

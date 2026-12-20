@@ -19,6 +19,7 @@ by spaces joined, tokens matched whole):
     then: a model that misreads still takes images);
   - `ignored`: a reply without any of them (the image was not seen; such a
     model does NOT count as taking images);
+  - `error` with reason `no_reply`: an empty reply;
   - `error`: the call raised: its class and a reason from a closed set
     (`model_unavailable`, `auth`, `other`; never the message, which can
     hold paths).
@@ -27,8 +28,9 @@ Before and after the calls (after the SDK client is stopped, as at
 interpreter exit, so a late delete is not counted) it counts the folders in
 `~/.copilot/session-state/` and reports how many new ones are left (each
 session should be deleted; another Copilot program running at the same time
-can add folders too). It prints the Copilot CLI version (`copilot
---version`), a table (model, result, seconds, input tokens, error) and
+can add folders too; a folder that cannot be read fails the check). It
+prints the Copilot CLI version (`copilot --version`, its first line only
+when it exits 0 and looks like a version, else its exit code), a table (model, result, seconds, input tokens, error) and
 nothing of the account; replies are not printed (only whether they match).
 It writes no file.
 
@@ -37,7 +39,8 @@ Usage:
 
 Exit code: 0 when at least one model answered, every error is
 `model_unavailable` and no session folder was left; 1 otherwise (e.g. a run
-that fails on login); 2 for invalid options.
+that fails on login, an empty reply); 2 for invalid options (--timeout below
+30 seconds or not an integer).
 """
 
 from __future__ import annotations
@@ -63,6 +66,9 @@ from src.llm.cli import run_process  # noqa: E402
 EXPECTED = 'BLUE 7419'
 PROMPT = 'What text is shown in the attached image? Answer with that text only.'
 SESSION_STATE = os.path.expanduser('~/.copilot/session-state')
+# What `copilot --version` prints first, e.g. "GitHub Copilot CLI 1.0.128."
+VERSION = re.compile(r'[A-Za-z ]{0,40}\d+\.\d+\.\d+\.?')
+MIN_TIMEOUT = 30
 
 # 5x7 glyphs of the characters of EXPECTED, one string per row
 GLYPHS = {
@@ -100,10 +106,12 @@ def text_png(text: str = EXPECTED, scale: int = 8, margin: int = 2) -> bytes:
 
 
 def tokens(reply: str) -> list:
-    """The reply's words and numbers, upper case; digits separated by
-    spaces only (`7 4 1 9`) form one number."""
-    text = re.sub(r'(?<=\d) +(?=\d)', '', ' '.join(reply.upper().split()))
-    return re.findall(r'[A-Z0-9]+', text)
+    """The reply's words and numbers (letters and digits apart: BLUE7419 is
+    BLUE and 7419), upper case; single digits separated by single spaces
+    within one line (`7 4 1 9`) form one number."""
+    lines = [re.sub(r'\b\d(?: \d\b)+', lambda m: m.group().replace(' ', ''), line)
+             for line in reply.upper().splitlines()]
+    return re.findall(r'[A-Z]+|[0-9]+', ' '.join(lines))
 
 
 def classify(reply: str) -> str:
@@ -132,11 +140,15 @@ def reason(error: Exception) -> str:
     return 'other'
 
 
-def session_folders() -> set:
+def session_folders() -> set | None:
+    """The folder names in SESSION_STATE (none when it does not exist);
+    None when it cannot be read (the check then fails)."""
     try:
         return set(os.listdir(SESSION_STATE))
-    except OSError:
+    except FileNotFoundError:
         return set()
+    except OSError:
+        return None
 
 
 def copilot_version() -> str:
@@ -146,7 +158,20 @@ def copilot_version() -> str:
     except Exception as e:  # noqa: BLE001 - reported, the check goes on
         return f'unknown ({type(e).__name__})'
     lines = result.stdout.strip().splitlines()
-    return lines[0] if lines else f'unknown (exit {result.returncode})'
+    if result.returncode == 0 and lines and VERSION.fullmatch(lines[0].strip()):
+        return lines[0].strip()
+    return f'unknown (exit {result.returncode})'
+
+
+def timeout_seconds(text: str) -> int:
+    """--timeout: an integer of at least MIN_TIMEOUT seconds."""
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f'not an integer: {text!r}')
+    if value < MIN_TIMEOUT:
+        raise argparse.ArgumentTypeError(f'at least {MIN_TIMEOUT} seconds')
+    return value
 
 
 def measure(model: str, image: Image, timeout: float) -> dict:
@@ -160,6 +185,10 @@ def measure(model: str, image: Image, timeout: float) -> dict:
         return {'model': model, 'result': 'error', 'seconds': time.monotonic() - started,
                 'tokens_in': None, 'error': f'{type(e).__name__} ({reason(e)})',
                 'reason': reason(e)}
+    if not response.text.strip():
+        return {'model': model, 'result': 'error', 'seconds': time.monotonic() - started,
+                'tokens_in': response.usage.input_tokens if response.usage else None,
+                'error': 'empty reply (no_reply)', 'reason': 'no_reply'}
     return {'model': model, 'result': classify(response.text),
             'seconds': time.monotonic() - started,
             'tokens_in': response.usage.input_tokens if response.usage else None, 'error': '',
@@ -170,7 +199,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     aliases = [m.alias for m in copilot_cli.MODELS]
     parser.add_argument('--models', nargs='+', choices=aliases, default=aliases)
-    parser.add_argument('--timeout', type=int, default=120)
+    parser.add_argument('--timeout', type=timeout_seconds, default=120)
     args = parser.parse_args(argv)
 
     print(f'Copilot CLI: {copilot_version()}')
@@ -187,16 +216,20 @@ def main(argv: list[str] | None = None) -> int:
     # As at interpreter exit: the turns still running abort and delete their
     # sessions first, so a late delete is not counted as left
     copilot_sdk._runtime.close()
-    left = len(session_folders() - before)
+    after = session_folders()
+    left = None if before is None or after is None else len(after - before)
 
     print(f'\n{"model":<20} {"result":<13} {"seconds":>8} {"tokens in":>10}  error')
     for r in results:
-        tokens = '-' if r['tokens_in'] is None else str(r['tokens_in'])
-        print(f'{r["model"]:<20} {r["result"]:<13} {r["seconds"]:8.1f} {tokens:>10}  {r["error"]}')
-    print(f'\nsession folders: {len(before)} before, {left} new left after')
+        used = '-' if r['tokens_in'] is None else str(r['tokens_in'])
+        print(f'{r["model"]:<20} {r["result"]:<13} {r["seconds"]:8.1f} {used:>10}  {r["error"]}')
+    if left is None:
+        print('\nsession folders: the folder could not be read')
+    else:
+        print(f'\nsession folders: {len(before)} before, {left} new left after')
     answered = any(r['result'] != 'error' for r in results)
     other = [r for r in results if r['result'] == 'error' and r['reason'] != 'model_unavailable']
-    return 0 if answered and not other and not left else 1
+    return 0 if answered and not other and left == 0 else 1
 
 
 if __name__ == '__main__':

@@ -130,9 +130,14 @@ def session_options(request: LLMRequest) -> dict:
 
 def _attachments(request: LLMRequest) -> dict:
     """The `attachments` argument of `send_and_wait` for the request's
-    images (inline base64 blobs); none without images."""
+    images (inline base64 blobs); none without images. ValueError for an
+    empty image or a MIME type that is not image/*."""
     if not request.images:
         return {}
+    for image in request.images:
+        if not image.data or not image.mime_type.startswith('image/'):
+            # A caller's mistake: no call could take it
+            raise ValueError(f'not an image: {len(image.data)} bytes of {image.mime_type!r}')
     return {'attachments': [
         {'type': 'blob', 'data': base64.b64encode(image.data).decode('ascii'),
          'mimeType': image.mime_type,
@@ -302,15 +307,19 @@ class CopilotSDK:
 
     def complete(self, request: LLMRequest,
                  cancel: threading.Event) -> LLMResponse:
+        deadline = time.monotonic() + request.timeout
         if cancel.is_set():
             raise CancelledError('cancelled')
-        model = request.model or self.default_model  # none named: the default
-        if request.images and not any(m.images for m in MODELS if m.alias == model):
+        if not request.model:
+            # None named: the default, also for the session (never the runtime's own)
+            request = dataclasses.replace(request, model=self.default_model)
+        if request.images and not any(m.images for m in MODELS if m.alias == request.model):
             # Before any call: every call of this model with images would fail alike
-            raise BackendUnavailableError(f'{IMAGES_REFUSED_MESSAGE}：{model}')
+            raise BackendUnavailableError(f'{IMAGES_REFUSED_MESSAGE}：{request.model}')
         # Built here, so a bad image fails before any session
         extra = _attachments(request)
-        deadline = time.monotonic() + request.timeout
+        if time.monotonic() >= deadline:
+            raise CallTimeoutError(f'{self.name} timed out after {request.timeout:g} s')
         stop = asyncio.Event()
         future = _runtime.submit(
             self._turn(request, flatten_prompt(request), stop, cancel, extra), stop)

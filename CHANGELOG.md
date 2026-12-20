@@ -12,7 +12,9 @@ Newest first. Each pull request that changes `src/`, `translate.py` or
   `scripts/verify/pdf_image_check.py`, Copilot CLI 1.0.128); other models
   and the `claude-cli` / `copilot-cli` backends refuse a request with images
   before any call (`BackendUnavailableError`; a cancel already set comes
-  first). `Capabilities.images` tells which backends take them; the models
+  first; an empty image or a MIME type other than `image/*` is a
+  `ValueError`). A request naming no model runs the default model in its
+  session. `Capabilities.images` tells which backends take them; the models
   of `GET …/model` carry `images` per backend (`copilot-cli` lists none).
 - Event record: a `call` with images gets `images` (count) and
   `image_bytes` (total bytes, integers); never the image itself.
