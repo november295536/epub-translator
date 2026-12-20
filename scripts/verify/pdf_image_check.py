@@ -29,18 +29,22 @@ interpreter exit, so a late delete is not counted) it counts the folders in
 `~/.copilot/session-state/` and reports how many new ones are left (each
 session should be deleted; another Copilot program running at the same time
 can add folders too; a folder that cannot be read fails the check). It
-prints the Copilot CLI version (`copilot --version`, its first line only
-when it exits 0 and looks like a version, else its exit code), a table (model, result, seconds, input tokens, error) and
+prints the Copilot CLI version (the version number of `copilot --version`'s
+first line when it exits 0 and looks like a version, else its exit code), a
+table (model, result, seconds, input tokens, what ModelInfo.images records,
+error), a line per mismatch with ModelInfo.images (a model recorded with
+images that did not read the image, or one recorded without that did) and
 nothing of the account; replies are not printed (only whether they match).
 It writes no file.
 
 Usage:
     python3 scripts/verify/pdf_image_check.py [--models claude-sonnet-5.5 ...] [--timeout 120]
 
-Exit code: 0 when at least one model answered, every error is
-`model_unavailable` and no session folder was left; 1 otherwise (e.g. a run
-that fails on login, an empty reply); 2 for invalid options (--timeout below
-30 seconds or not an integer).
+Exit code: 0 when at least one model read the image (correct or misread),
+every error is `model_unavailable`, every result agrees with
+ModelInfo.images and no session folder was left; 1 otherwise (e.g. a run
+that fails on login, an empty reply, a model whose record is out of date);
+2 for invalid options (--timeout below 30 seconds or not an integer).
 """
 
 from __future__ import annotations
@@ -67,8 +71,10 @@ EXPECTED = 'BLUE 7419'
 PROMPT = 'What text is shown in the attached image? Answer with that text only.'
 SESSION_STATE = os.path.expanduser('~/.copilot/session-state')
 # What `copilot --version` prints first, e.g. "GitHub Copilot CLI 1.0.128."
-VERSION = re.compile(r'[A-Za-z ]{0,40}\d+\.\d+\.\d+\.?')
+VERSION = re.compile(r'[A-Za-z ]{0,40}(\d+\.\d+\.\d+)\.?')
 MIN_TIMEOUT = 30
+# The results of a model that saw the image
+SEEN = ('correct', 'misread')
 
 # 5x7 glyphs of the characters of EXPECTED, one string per row
 GLYPHS = {
@@ -158,9 +164,8 @@ def copilot_version() -> str:
     except Exception as e:  # noqa: BLE001 - reported, the check goes on
         return f'unknown ({type(e).__name__})'
     lines = result.stdout.strip().splitlines()
-    if result.returncode == 0 and lines and VERSION.fullmatch(lines[0].strip()):
-        return lines[0].strip()
-    return f'unknown (exit {result.returncode})'
+    found = VERSION.fullmatch(lines[0].strip()) if result.returncode == 0 and lines else None
+    return found.group(1) if found else f'unknown (exit {result.returncode})'
 
 
 def timeout_seconds(text: str) -> int:
@@ -219,17 +224,25 @@ def main(argv: list[str] | None = None) -> int:
     after = session_folders()
     left = None if before is None or after is None else len(after - before)
 
-    print(f'\n{"model":<20} {"result":<13} {"seconds":>8} {"tokens in":>10}  error')
+    takes = {m.alias: m.images for m in recorded}
+    print(f'\n{"model":<20} {"result":<13} {"seconds":>8} {"tokens in":>10}  {"recorded":<9} error')
     for r in results:
         used = '-' if r['tokens_in'] is None else str(r['tokens_in'])
-        print(f'{r["model"]:<20} {r["result"]:<13} {r["seconds"]:8.1f} {used:>10}  {r["error"]}')
+        mark = 'images' if takes[r['model']] else 'no images'
+        print(f'{r["model"]:<20} {r["result"]:<13} {r["seconds"]:8.1f} {used:>10}  {mark:<9} '
+              f'{r["error"]}'.rstrip())
+    # A model recorded as taking images must read the image, one recorded
+    # without must not: either way ModelInfo.images is out of date
+    mismatched = [r['model'] for r in results if (r['result'] in SEEN) != takes[r['model']]]
+    for model in mismatched:
+        print(f'mismatch with ModelInfo.images: {model} (recorded {takes[model]})')
     if left is None:
         print('\nsession folders: the folder could not be read')
     else:
         print(f'\nsession folders: {len(before)} before, {left} new left after')
-    answered = any(r['result'] != 'error' for r in results)
+    seen = any(r['result'] in SEEN for r in results)
     other = [r for r in results if r['result'] == 'error' and r['reason'] != 'model_unavailable']
-    return 0 if answered and not other and left == 0 else 1
+    return 0 if seen and not other and not mismatched and left == 0 else 1
 
 
 if __name__ == '__main__':

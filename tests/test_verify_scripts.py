@@ -6254,7 +6254,7 @@ class TestPdfImageCheck:
         calls = []
         monkeypatch.setattr(image_check, 'run_process', lambda cmd, **k: calls.append((cmd, k))
                             or SimpleNamespace(stdout='\nCLI 1.2.3\n', returncode=0))
-        assert image_check.copilot_version() == 'CLI 1.2.3'
+        assert image_check.copilot_version() == '1.2.3'
         for stdout, code in (('GitHub Copilot CLI 1.0.128.\n', 1), ('/Users/x/secret\n', 0),
                              ('', 0), ('error: 1.2.3 at /home/x/y\n', 0)):
             monkeypatch.setattr(image_check, 'run_process', lambda cmd, s=stdout, c=code, **k:
@@ -6262,7 +6262,7 @@ class TestPdfImageCheck:
             assert image_check.copilot_version() == f'unknown (exit {code})'
         monkeypatch.setattr(image_check, 'run_process', lambda cmd, **k: SimpleNamespace(
             stdout='GitHub Copilot CLI 1.0.128.\nRun copilot update\n', returncode=0))
-        assert image_check.copilot_version() == 'GitHub Copilot CLI 1.0.128.'
+        assert image_check.copilot_version() == '1.0.128'
         assert calls == [(['copilot', '--version'],
                           {'timeout': 30, 'cwd': tempfile.gettempdir(), 'env': dict(os.environ)})]
 
@@ -6324,7 +6324,7 @@ class TestPdfImageCheck:
             'claude-haiku-5.5': 'BLUE 7419', 'gpt-6-luna': 'BLUE 749',
             'grok-4.6': BackendUnavailableError('x' * 200 + 'Model "grok-4.6" is not available.')})
         assert code == 0
-        assert 'Copilot CLI: GitHub Copilot CLI 9.9.9.' in out
+        assert 'Copilot CLI: 9.9.9' in out.splitlines()
         assert 'more' not in out
         lines = out.splitlines()
         assert any(line.split()[:2] == ['claude-haiku-5.5', 'correct'] and line.split()[3] == '12'
@@ -6332,7 +6332,8 @@ class TestPdfImageCheck:
         assert any(line.split()[:2] == ['gpt-6-luna', 'misread'] for line in lines)
         error = next(line for line in lines if line.startswith('grok-4.6'))
         assert error.split()[1] == 'error' and error.split()[3] == '-'
-        assert error.endswith('  BackendUnavailableError (model_unavailable)')
+        assert error.endswith('  no images BackendUnavailableError (model_unavailable)')
+        assert 'mismatch' not in out
         assert 'xx' not in out
         assert 'session folders: 1 before, 0 new left after' in out
         # every call carried the image, with the prompt; the refusal was lifted only meanwhile
@@ -6343,13 +6344,16 @@ class TestPdfImageCheck:
 
     def test_defaults_all_models(self, monkeypatch, tmp_path, capsys):
         from src.llm import copilot_cli
-        replies = {m.alias: 'BLUE 7419' for m in copilot_cli.MODELS}
+        from src.llm import BackendUnavailableError
+        replies = {m.alias: 'BLUE 7419' if m.images else
+                   BackendUnavailableError(f'Model "{m.alias}" is not available.')
+                   for m in copilot_cli.MODELS}
         code, out, seen = self._run(monkeypatch, tmp_path, capsys, replies, argv=['--timeout', '45'])
-        assert code == 0
+        assert code == 0 and 'mismatch' not in out
         assert [r.model for r in seen] == list(replies)
         assert all(r.timeout == 45 and isinstance(r.timeout, int) for r in seen)
-        assert (f'\n{"model":<20} {"result":<13} {"seconds":>8} {"tokens in":>10}  error\n'
-                in out)
+        assert (f'\n{"model":<20} {"result":<13} {"seconds":>8} {"tokens in":>10}  '
+                f'{"recorded":<9} error\n' in out)
         assert f'image: {len(image_check.text_png())} bytes, text \'BLUE 7419\'' in out
         with pytest.raises(SystemExit):
             image_check.main(['--models', 'no-such-model'])
@@ -6360,22 +6364,31 @@ class TestPdfImageCheck:
         assert code == 1
         assert '1 new left after' in out
 
-    @pytest.mark.parametrize('errors, code', [
-        ({'gpt-6-luna': 'auth'}, 1),               # a login failure never passes
-        ({'gpt-6-luna': 'other'}, 1),
-        ({'gpt-6-luna': 'unavailable', 'claude-haiku-5.5': 'unavailable'}, 1),  # none answered
-        ({'gpt-6-luna': 'unavailable'}, 0),
+    @pytest.mark.parametrize('errors, code, mismatched', [
+        ({'gpt-6-luna': 'auth'}, 1, ['gpt-6-luna (recorded True)']),  # a login failure never passes
+        ({'gpt-6-luna': 'other'}, 1, ['gpt-6-luna (recorded True)']),
+        ({'gpt-6-luna': 'unavailable', 'claude-haiku-5.5': 'unavailable'}, 1,   # none read it
+         ['claude-haiku-5.5 (recorded True)', 'gpt-6-luna (recorded True)']),
+        ({'gpt-6-luna': 'unavailable'}, 1, ['gpt-6-luna (recorded True)']),
+        ({'gpt-6-luna': 'ignored'}, 1, ['gpt-6-luna (recorded True)']),
+        ({'grok-4.6': 'unavailable'}, 0, []),       # recorded without: agrees
+        ({'grok-4.6': 'ignored'}, 0, []),
+        ({'grok-4.6': 'read'}, 1, ['grok-4.6 (recorded False)']),  # reads it now
+        ({}, 0, []),
     ])
-    def test_exit_code(self, monkeypatch, tmp_path, capsys, errors, code):
+    def test_exit_code(self, monkeypatch, tmp_path, capsys, errors, code, mismatched):
         from src.llm import AuthError, BackendUnavailableError, TransientError
         made = {'auth': lambda: AuthError('not logged in, see /Users/someone'),
                 'other': lambda: TransientError('broken'),
-                'unavailable': lambda: BackendUnavailableError('Model "m" is not available.')}
-        replies = {'claude-haiku-5.5': 'BLUE 7419', 'gpt-6-luna': 'BLUE 7419'}
+                'unavailable': lambda: BackendUnavailableError('Model "m" is not available.'),
+                'ignored': lambda: 'I see no image.', 'read': lambda: 'BLUE 7419'}
+        replies = {'claude-haiku-5.5': 'BLUE 7419', 'gpt-6-luna': 'BLUE 7419', 'grok-4.6': 'no'}
         replies.update({m: made[kind]() for m, kind in errors.items()})
         result, out, _ = self._run(monkeypatch, tmp_path, capsys, replies)
         assert result == code
         assert '/Users/someone' not in out
+        assert [line for line in out.splitlines() if line.startswith('mismatch')] == [
+            f'mismatch with ModelInfo.images: {m}' for m in mismatched]
 
     @pytest.mark.parametrize('value, why', [
         ('29', 'at least 30 seconds'), ('0', 'at least 30 seconds'), ('-5', 'at least 30 seconds'),
@@ -6396,7 +6409,7 @@ class TestPdfImageCheck:
         assert code == 1
         row = next(line for line in out.splitlines() if line.startswith('gpt-6-luna'))
         assert row.split()[1] == 'error' and row.endswith('  empty reply (no_reply)')
-        assert row.split()[2] == '0.0' and row.split()[3] == '12'
+        assert row.split()[3] == '12'  # the duration: test_empty_reply_measured
 
     def test_empty_reply_measured(self, monkeypatch):
         from src.llm import Image, LLMResponse
@@ -6482,9 +6495,11 @@ class TestPdfImageCheck:
         monkeypatch.setattr(image_check, 'SESSION_STATE', str(tmp_path / 'none'))
         monkeypatch.setattr(image_check, 'run_process', lambda cmd, **k: SimpleNamespace(
             stdout='', returncode=3))
-        assert image_check.main(['--models', 'grok-4.6']) == 0
+        # recorded without images, reads it: shown, and the record is out of date
+        assert image_check.main(['--models', 'grok-4.6']) == 1
         out = capsys.readouterr().out
         assert any(line.split()[:2] == ['grok-4.6', 'correct'] for line in out.splitlines())
+        assert 'mismatch with ModelInfo.images: grok-4.6 (recorded False)' in out.splitlines()
         (session,) = fake.sessions
         assert session.options['model'] == 'grok-4.6'
         [attachment] = session.kwargs['attachments']

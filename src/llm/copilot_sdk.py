@@ -83,6 +83,10 @@ MISSING_SDK_MESSAGE = ('找不到 Copilot SDK（Python 套件 microsoft-copilot-
                        '請在專案的虛擬環境執行 pip install -r requirements.txt')
 MISSING_CLI_MESSAGE = ('找不到 copilot 程式：Copilot SDK 以已安裝的 GitHub Copilot CLI 作為執行環境，'
                        '請先安裝 Copilot CLI 並執行 copilot login')
+# The image types sent (PNG measured: scripts/verify/pdf_image_check.py), by
+# the file extension of their display name, and the size of one image at most
+IMAGE_TYPES = {'image/png': 'png', 'image/jpeg': 'jpeg'}
+IMAGE_MAX_BYTES = 10 * 1024 * 1024
 IMAGES_REFUSED_MESSAGE = '此模型不接受圖片輸入（或未經測試），請改選模型'
 NOT_LOGGED_IN_MESSAGE = f'Copilot SDK 沒有已登入的帳號，{AUTH_HINT}'
 
@@ -128,21 +132,28 @@ def session_options(request: LLMRequest) -> dict:
     return options
 
 
+def _mime_type(image) -> str:
+    """The image's MIME type, normalised (no parameters, lower case);
+    ValueError (a caller's mistake: no call could take it) for an empty
+    image, one over IMAGE_MAX_BYTES or a type outside IMAGE_TYPES."""
+    mime = image.mime_type.split(';')[0].strip().lower()
+    if not image.data or len(image.data) > IMAGE_MAX_BYTES or mime not in IMAGE_TYPES:
+        raise ValueError(f'not an image this backend sends: {len(image.data)} bytes of '
+                         f'{image.mime_type!r} (PNG or JPEG, 1 byte to {IMAGE_MAX_BYTES} bytes)')
+    return mime
+
+
 def _attachments(request: LLMRequest) -> dict:
     """The `attachments` argument of `send_and_wait` for the request's
     images (inline base64 blobs); none without images. ValueError for an
-    empty image or a MIME type that is not image/*."""
+    image `_mime_type` refuses."""
     if not request.images:
         return {}
-    for image in request.images:
-        if not image.data or not image.mime_type.startswith('image/'):
-            # A caller's mistake: no call could take it
-            raise ValueError(f'not an image: {len(image.data)} bytes of {image.mime_type!r}')
+    types = [_mime_type(image) for image in request.images]
     return {'attachments': [
         {'type': 'blob', 'data': base64.b64encode(image.data).decode('ascii'),
-         'mimeType': image.mime_type,
-         'displayName': f"page-{n}.{image.mime_type.rpartition('/')[2]}"}
-        for n, image in enumerate(request.images, 1)]}
+         'mimeType': mime, 'displayName': f"page-{n}.{IMAGE_TYPES[mime]}"}
+        for n, (image, mime) in enumerate(zip(request.images, types), 1)]}
 
 
 def _error(error: Exception, messages: List[str]) -> LLMError:
@@ -318,11 +329,12 @@ class CopilotSDK:
             raise BackendUnavailableError(f'{IMAGES_REFUSED_MESSAGE}：{request.model}')
         # Built here, so a bad image fails before any session
         extra = _attachments(request)
+        prompt = flatten_prompt(request)
+        # After all preparation: a request past its deadline is never submitted
         if time.monotonic() >= deadline:
             raise CallTimeoutError(f'{self.name} timed out after {request.timeout:g} s')
         stop = asyncio.Event()
-        future = _runtime.submit(
-            self._turn(request, flatten_prompt(request), stop, cancel, extra), stop)
+        future = _runtime.submit(self._turn(request, prompt, stop, cancel, extra), stop)
         try:
             while True:
                 try:

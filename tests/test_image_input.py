@@ -129,14 +129,51 @@ class TestCopilotSDK:
             CopilotSDK().complete(_req(model=model, images=[PNG]), cancel)
         assert made == []
 
-    @pytest.mark.parametrize('image', [Image(b'', 'image/png'), Image(b'%PDF', 'application/pdf'),
-                                       Image(b'x', 'text/plain'), Image(b'x', '')])
+    @pytest.mark.parametrize('image', [
+        Image(b'', 'image/png'), Image(b'%PDF', 'application/pdf'), Image(b'x', 'text/plain'),
+        Image(b'x', ''), Image(b'x', 'image/'), Image(b'x', 'image/a/b'), Image(b'x', 'image/tiff'),
+        Image(b'x', 'image/gif'), Image(b'x' * (copilot_sdk.IMAGE_MAX_BYTES + 1), 'image/png')])
     def test_not_an_image_refused_before_any_client(self, monkeypatch, image):
         made = []
         monkeypatch.setattr(copilot_sdk, '_new_client', lambda: made.append(1))
-        with pytest.raises(ValueError, match='^not an image: '):
+        with pytest.raises(ValueError, match='^not an image this backend sends: '):
             CopilotSDK().complete(_req(images=[PNG, image]), threading.Event())
         assert made == []
+
+    @pytest.mark.parametrize('mime, sent, name', [
+        ('IMAGE/PNG', 'image/png', 'page-1.png'), (' image/jpeg; q=1 ', 'image/jpeg', 'page-1.jpeg'),
+        ('image/png', 'image/png', 'page-1.png')])
+    def test_mime_type_normalised(self, client, mime, sent, name):  # noqa: F811
+        CopilotSDK().complete(_req(images=[Image(b'x', mime)]), threading.Event())
+        [attachment] = client.sessions[0].kwargs['attachments']
+        assert (attachment['mimeType'], attachment['displayName']) == (sent, name)
+
+    def test_largest_image_accepted(self, client):  # noqa: F811
+        big = Image(b'x' * copilot_sdk.IMAGE_MAX_BYTES, 'image/png')
+        CopilotSDK().complete(_req(images=[big]), threading.Event())
+        assert len(client.sessions) == 1
+
+    @pytest.mark.parametrize('slow', ['_attachments', 'flatten_prompt'])
+    def test_deadline_checked_after_preparation(self, monkeypatch, slow):
+        """The clock passes the deadline while the request is prepared
+        (entry 0, after the slow step 31, timeout 30): nothing is submitted."""
+        from types import SimpleNamespace
+        from src.llm import CallTimeoutError
+        now = [0.0]
+        monkeypatch.setattr(copilot_sdk, 'time', SimpleNamespace(monotonic=lambda: now[0]))
+        real = getattr(copilot_sdk, slow)
+
+        def step(request):
+            result = real(request)
+            now[0] = 31.0
+            return result
+
+        monkeypatch.setattr(copilot_sdk, slow, step)
+        made = []
+        monkeypatch.setattr(copilot_sdk, '_new_client', lambda: made.append(1))
+        with pytest.raises(CallTimeoutError, match='^copilot-sdk timed out after 30 s$'):
+            CopilotSDK().complete(_req(images=[PNG]), threading.Event())
+        assert copilot_sdk._runtime._loop is None and made == []
 
     def test_expired_request_never_submitted(self, monkeypatch):
         from src.llm import CallTimeoutError
