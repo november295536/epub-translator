@@ -6216,11 +6216,72 @@ class TestPdfImageCheck:
         ('BLUE 7419', 'correct'), ('The image says: blue 7419.', 'correct'),
         ('BLUE 749', 'misread'), ('GREEN 7419', 'misread'),
         ('7 4 1 9', 'ignored'), ('I see no image.', 'ignored'), ('', 'ignored'),
+        ('Blue sky', 'misread'), ('GREEN 7400', 'misread'),
     ])
     def test_classify(self, reply, result):
         assert image_check.classify(reply) == result
 
-    def _run(self, monkeypatch, tmp_path, capsys, replies, leave=False):
+    def test_png_chunks(self):
+        """Every chunk well formed (length, CRC), the header exact, the
+        glyphs one font pixel apart."""
+        import struct
+        import zlib
+        data = image_check.text_png('BL', scale=1, margin=0)
+        chunks, at = [], 8
+        while at < len(data):
+            (length,) = struct.unpack('>I', data[at:at + 4])
+            kind, body = data[at + 4:at + 8], data[at + 8:at + 8 + length]
+            (crc,) = struct.unpack('>I', data[at + 8 + length:at + 12 + length])
+            assert crc == zlib.crc32(kind + body)
+            chunks.append((kind, body))
+            at += 12 + length
+        assert [k for k, _ in chunks] == [b'IHDR', b'IDAT', b'IEND']
+        assert chunks[0][1] == struct.pack('>IIBBBBB', 12, 7, 8, 2, 0, 0, 0)
+        assert chunks[2][1] == b''
+        raw = zlib.decompress(chunks[1][1])
+        first = raw[1:1 + 3 * 12]  # B's 11110, a gap, L's 10000, a gap
+        bits = ''.join('1' if first[3 * i:3 * i + 3] == image_check.INK else '0'
+                       for i in range(12))
+        assert bits == '111100100000'
+        assert zlib.compress(raw, 9) == chunks[1][1]
+
+    def test_copilot_version(self, monkeypatch):
+        import tempfile
+        calls = []
+        monkeypatch.setattr(image_check, 'run_process', lambda cmd, **k: calls.append((cmd, k))
+                            or SimpleNamespace(stdout='\nCLI 1.2.3\n', returncode=0))
+        assert image_check.copilot_version() == 'CLI 1.2.3'
+        assert calls == [(['copilot', '--version'],
+                          {'timeout': 30, 'cwd': tempfile.gettempdir(), 'env': dict(os.environ)})]
+
+        def missing(cmd, **k):
+            raise FileNotFoundError('copilot')
+        monkeypatch.setattr(image_check, 'run_process', missing)
+        assert image_check.copilot_version() == 'unknown (FileNotFoundError)'
+
+    def test_measure(self, monkeypatch):
+        from src.llm import Image, LLMRequest, LLMResponse, Message, TransientError
+        seen = []
+        times = iter([10.0, 12.5, 20.0, 21.0])
+        monkeypatch.setattr(image_check.time, 'monotonic', lambda: next(times))
+        image = Image(b'png', 'image/png')
+
+        def complete(backend, request, cancel):
+            seen.append(request)
+            if len(seen) == 2:
+                raise TransientError('e' * 100 + 'END')
+            return LLMResponse('BLUE 7419', 'complete', None, request.model)
+
+        monkeypatch.setattr(image_check.copilot_sdk.CopilotSDK, 'complete', complete)
+        assert image_check.measure('m1', image, 45) == {
+            'model': 'm1', 'result': 'correct', 'seconds': 2.5, 'tokens_in': None, 'error': ''}
+        assert seen[0] == LLMRequest(system='', messages=[Message('user', image_check.PROMPT)],
+                                     model='m1', timeout=45, images=[image])
+        assert image_check.measure('m2', image, 45) == {
+            'model': 'm2', 'result': 'error', 'seconds': 1.0, 'tokens_in': None,
+            'error': 'TransientError: …' + 'e' * 77 + 'END'}
+
+    def _run(self, monkeypatch, tmp_path, capsys, replies, leave=False, argv=None):
         from src.llm import LLMResponse, Usage
         state = tmp_path / 'state'
         state.mkdir()
@@ -6240,7 +6301,7 @@ class TestPdfImageCheck:
             return LLMResponse(reply, 'complete', Usage(12, 3), request.model)
 
         monkeypatch.setattr(image_check.copilot_sdk.CopilotSDK, 'complete', complete)
-        code = image_check.main(['--models', *replies])
+        code = image_check.main(['--models', *replies] if argv is None else argv)
         return code, capsys.readouterr().out, seen
 
     def test_report(self, monkeypatch, tmp_path, capsys):
@@ -6266,6 +6327,19 @@ class TestPdfImageCheck:
                    == 'image/png' and r.messages[0].content == image_check.PROMPT
                    and r.timeout == 120 for r in seen)
         assert copilot_sdk.MODELS is recorded
+
+    def test_defaults_all_models(self, monkeypatch, tmp_path, capsys):
+        from src.llm import copilot_cli
+        replies = {m.alias: 'BLUE 7419' for m in copilot_cli.MODELS}
+        code, out, seen = self._run(monkeypatch, tmp_path, capsys, replies, argv=['--timeout', '45'])
+        assert code == 0
+        assert [r.model for r in seen] == list(replies)
+        assert all(r.timeout == 45 and isinstance(r.timeout, int) for r in seen)
+        assert (f'\n{"model":<20} {"result":<13} {"seconds":>8} {"tokens in":>10}  error\n'
+                in out)
+        assert f'image: {len(image_check.text_png())} bytes, text \'BLUE 7419\'' in out
+        with pytest.raises(SystemExit):
+            image_check.main(['--models', 'no-such-model'])
 
     def test_session_left_fails(self, monkeypatch, tmp_path, capsys):
         code, out, _ = self._run(monkeypatch, tmp_path, capsys,
