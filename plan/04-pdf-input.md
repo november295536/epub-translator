@@ -1,12 +1,12 @@
 # PDF input: extractor bake-off (spike)
 
-Status: PRELIMINARY. Date: 2026-12-20/21. Branch `spike/pdf-bakeoff`. No change to `src/`.
+Status: COMPLETE, awaiting the user's choice (section 9). Date: 2026-12-20/21. Branch `spike/pdf-bakeoff`. No change to `src/`.
 
 Goal: a PDF → EPUB front stage, so that a PDF book can go through the existing pipeline
 (extract → blocks → segments → translate → review → export). Before writing it we pick an
 existing PDF extractor by measurement. This document records the method, the numbers and a
-preliminary choice. Section 7 is left open for the orchestrator (marked TODO); section 8
-records the model repair trial.
+preliminary choice (section 6), the visual check (section 7), the model repair trial (section 8)
+and the recommendation (section 9).
 
 Privacy: the two sample books are copyrighted. They are called *book A* and *book B* here; no
 title, identifier or text of theirs appears in this document or in the scripts, and neither
@@ -306,7 +306,36 @@ Marker `--mode accurate` run, and the model repair trial below.
 
 ## 7. Visual check in Chrome
 
-TODO (orchestrator).
+The outputs were served from the scratchpad on `127.0.0.1` and opened in Chrome; structure was also read
+from the DOM (counts only). Findings, without book text:
+
+- **Docling, book A**
+  - Code: the 7 code blocks are each one `<pre>` line (DOM: 7 blocks, 1 line each), so indentation and
+    line breaks are gone. Confirms the score; code must be rebuilt from the text layer or by the model.
+  - Chapter starts: the chapter number and title box is exported as an **image**, not as a heading; the
+    `<h2>` that follows is the first section heading. A drop-cap first letter is split from its word
+    ("A t"). Both need normalisation (title from the PDF outline; drop-cap join).
+  - Table (sub 11): 22 × 3, header row and every cell correct against the page.
+  - The table-of-contents page becomes a 20 × 2 table. Harmless: the EPUB writer builds its own nav.
+  - All headings are `<h2>`.
+- **MinerU, book A**
+  - Code: 5 multi-line `<pre>` blocks (15–47 lines). Each source line is kept, but print-wrapped comment
+    lines stay split, and the continuation line loses its comment marker, so the code as printed would
+    not run. Blank lines appear between code lines.
+  - Headings: two levels (`<h1>` chapter, `<h2>` section), the best of the four.
+- **Book B (scanned)**
+  - Marker: the chart pages come out as text tables of axis labels and annotations (garbled) and no
+    chart image is exported (0 images). Not usable for books with charts.
+  - MinerU: the three charts are cropped cleanly as images at about 1080 × 800 px; no stray chart text in
+    the body.
+  - Docling: the three charts are cropped correctly but at about 615 × 450 px (the default image scale;
+    adjustable); the contents page becomes a 31 × 2 table.
+- **Paper (two-column)**: reading order looked right in Docling and MinerU; Marker exported no figures.
+
+Conclusion of the visual check: Docling's text, paragraphs and tables are clean; its weak points (code
+flattened, chapter title as an image, single heading level, low default image resolution) are all
+fixable on our side or by settings. MinerU gives the best structure out of the box on scans and code lines,
+at 4.5× the time. Marker is out for this kind of book.
 
 ## 8. Model repair trial (copilot-sdk, with vs without page image)
 
@@ -453,3 +482,26 @@ PYTHONPATH=<image-input worktree>:<PyMuPDF site-packages> venv/bin/python script
     --page A:3 --page A:7 --page A:8 --page A:10 --page A:11 --page B:3 --page B:6 --out DIR --json FILE
 # then: --page A:7 --page A:8 --page A:10 --models gpt-6.2-sol --effort medium
 ```
+
+## 9. Recommendation (after the visual check and the repair trial)
+
+**Docling as the extractor for both text-based and scanned PDFs, followed by one checked
+`copilot-sdk` text call per page that needs it (code pages, scanned pages, pages that fail the
+check), with one retry. Heading levels and chapter titles from the PDF outline.**
+
+- Docling gives clean prose, tables and figures (sections 3, 7); its weak points are fixed by
+  the model pass (code: every block multi-line, all 28 wraps joined, no code token changed;
+  scan: all of Docling's own OCR errors corrected, chart text dropped, no new errors) or by
+  settings and normalisation (image scale, chapter title box exported as an image, drop caps,
+  heading levels).
+- The model pass replaces the hand-written code rebuild from PyMuPDF spans proposed in section 6:
+  less of our own code, and it also covers OCR repair.
+- The page image added nothing measurable on these pages (section 8) and costs 50–70 % more
+  input tokens. Image input stays available (PR #20) for scans without a usable OCR layer;
+  by default the repair call sends text only.
+- Second choice: MinerU (best structure out of the box on scans and code lines, but 4.5× slower,
+  twice the memory, it changes code characters, and its CLI changed under us). Marker and Calibre
+  are out.
+- Open limits: 18 test pages in all, one run per configuration, one scan whose OCR layer was
+  already good; Marker `--mode accurate` untested (needs `llama-server`).
+
