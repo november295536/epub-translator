@@ -4,6 +4,22 @@ Newest first. Each pull request that changes `src/`, `translate.py` or
 `requirements*.txt` raises `src.__version__` and adds its entry here (see
 "Releases" in CLAUDE.md).
 
+## 2.1.0
+
+- Image input: `LLMRequest.images` (`Image`: bytes and MIME type). Only the
+  `copilot-sdk` backend sends them (inline blob attachments), for the models
+  whose `ModelInfo.images` is set (measured with
+  `scripts/verify/pdf_image_check.py`, Copilot CLI 1.0.128); other models
+  and the `claude-cli` / `copilot-cli` backends refuse a request with images
+  before any call (`BackendUnavailableError`; a cancel already set comes
+  first; an empty image, one over 10 MB or a type other than PNG/JPEG is
+  a `ValueError`). A request naming no model runs the default model in its
+  session. `Capabilities.images` tells which backends take them; the models
+  of `GET …/model` carry `images` per backend (`copilot-cli` lists none).
+- Event record: a `call` with images gets `images` (count) and
+  `image_bytes` (total bytes, integers); never the image itself.
+- `.gitignore`: PDFs (any case) and `test-pdfs/`.
+
 ## 2.0.1
 
 - Housekeeping: the CLI version tests follow `src.__version__`, and README

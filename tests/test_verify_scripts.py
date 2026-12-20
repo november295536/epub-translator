@@ -5537,7 +5537,8 @@ class UnexpectedProcess(BaseException):
 # The measuring scripts that import run_process by name: the suite's guard
 # (conftest.no_real_model_calls) replaces src.llm.cli.run_process, not
 # these copies
-MEASURING_SCRIPTS = (overhead, copilot_overhead, effort_check)
+image_check = _load('pdf_image_check')
+MEASURING_SCRIPTS = (overhead, copilot_overhead, effort_check, image_check)
 
 
 @pytest.fixture(autouse=True)
@@ -6182,3 +6183,330 @@ class TestPhase12SdkCheck:
         doc = ' '.join(sdk_check.__doc__.split())
         assert 'Makes REAL model calls' in doc
         assert 'It prints no account data' in doc
+
+
+# --- Image input script ------------------------------------------------------
+
+
+class TestPdfImageCheck:
+    """scripts/verify/pdf_image_check.py without a model call: the image,
+    the classification and the report (the backend's complete stubbed)."""
+
+    def test_png(self):
+        import struct
+        import zlib
+        data = image_check.text_png('B', scale=2, margin=1)
+        assert data[:8] == b'\x89PNG\r\n\x1a\n'
+        length, kind = struct.unpack('>I4s', data[8:16])
+        width, height, depth, colour = struct.unpack('>IIBB', data[16:26])
+        assert (kind, length, depth, colour) == (b'IHDR', 13, 8, 2)
+        # 1 + 5 + 1 + 1 font pixels wide, 1 + 7 + 1 high, each 2x2
+        assert (width, height) == (16, 18)
+        start = data.index(b'IDAT') + 4
+        raw = zlib.decompress(data[start:data.index(b'IEND') - 8])
+        assert len(raw) == height * (1 + 3 * width)
+        rows = [raw[r * (1 + 3 * width) + 1:(r + 1) * (1 + 3 * width)] for r in range(height)]
+        assert rows[0] == image_check.PAPER * width
+        # the first row of B: 11110, after one font pixel of margin
+        assert rows[2][:3 * 2] == image_check.PAPER * 2
+        assert rows[2][3 * 2:3 * 4] == image_check.INK * 2
+        assert rows[2][3 * 10:3 * 12] == image_check.PAPER * 2
+
+    @pytest.mark.parametrize('reply, result', [
+        ('BLUE 7419', 'correct'), ('The image says: blue 7419.', 'correct'),
+        ('BLUE 749', 'misread'), ('GREEN 7419', 'misread'),
+        ('7 4 1 9', 'misread'), ('I see no image.', 'ignored'), ('', 'ignored'),
+        ('Blue sky', 'misread'), ('GREEN 7400', 'misread'),
+        ('BLUE 74190', 'misread'), ('BLUEISH 7419', 'misread'), ('BLUE\n  7 4 1 9', 'correct'),
+        ('blue, 7419!', 'correct'), ('1974', 'ignored'), ('BLUE7419', 'correct'),
+        ('BLUE 7419\n2 lines', 'correct'), ('BLUE 741\n9', 'misread'), ('BLUE 74 19', 'misread'),
+        ('BLUE 7  4 1 9', 'misread'),
+    ])
+    def test_classify(self, reply, result):
+        assert image_check.classify(reply) == result
+
+    def test_png_chunks(self):
+        """Every chunk well formed (length, CRC), the header exact, the
+        glyphs one font pixel apart."""
+        import struct
+        import zlib
+        data = image_check.text_png('BL', scale=1, margin=0)
+        chunks, at = [], 8
+        while at < len(data):
+            (length,) = struct.unpack('>I', data[at:at + 4])
+            kind, body = data[at + 4:at + 8], data[at + 8:at + 8 + length]
+            (crc,) = struct.unpack('>I', data[at + 8 + length:at + 12 + length])
+            assert crc == zlib.crc32(kind + body)
+            chunks.append((kind, body))
+            at += 12 + length
+        assert [k for k, _ in chunks] == [b'IHDR', b'IDAT', b'IEND']
+        assert chunks[0][1] == struct.pack('>IIBBBBB', 12, 7, 8, 2, 0, 0, 0)
+        assert chunks[2][1] == b''
+        raw = zlib.decompress(chunks[1][1])
+        first = raw[1:1 + 3 * 12]  # B's 11110, a gap, L's 10000, a gap
+        bits = ''.join('1' if first[3 * i:3 * i + 3] == image_check.INK else '0'
+                       for i in range(12))
+        assert bits == '111100100000'
+        assert zlib.compress(raw, 9) == chunks[1][1]
+
+    def test_copilot_version(self, monkeypatch):
+        import tempfile
+        calls = []
+        monkeypatch.setattr(image_check, 'run_process', lambda cmd, **k: calls.append((cmd, k))
+                            or SimpleNamespace(stdout='\nCLI 1.2.3\n', returncode=0))
+        assert image_check.copilot_version() == '1.2.3'
+        for stdout, code in (('GitHub Copilot CLI 1.0.128.\n', 1), ('/Users/x/secret\n', 0),
+                             ('', 0), ('error: 1.2.3 at /home/x/y\n', 0)):
+            monkeypatch.setattr(image_check, 'run_process', lambda cmd, s=stdout, c=code, **k:
+                                SimpleNamespace(stdout=s, returncode=c))
+            assert image_check.copilot_version() == f'unknown (exit {code})'
+        monkeypatch.setattr(image_check, 'run_process', lambda cmd, **k: SimpleNamespace(
+            stdout='GitHub Copilot CLI 1.0.128.\nRun copilot update\n', returncode=0))
+        assert image_check.copilot_version() == '1.0.128'
+        assert calls == [(['copilot', '--version'],
+                          {'timeout': 30, 'cwd': tempfile.gettempdir(), 'env': dict(os.environ)})]
+
+        def missing(cmd, **k):
+            raise FileNotFoundError('copilot')
+        monkeypatch.setattr(image_check, 'run_process', missing)
+        assert image_check.copilot_version() == 'unknown (FileNotFoundError)'
+
+    def test_measure(self, monkeypatch):
+        from src.llm import Image, LLMRequest, LLMResponse, Message, TransientError
+        seen = []
+        times = iter([10.0, 12.5, 20.0, 21.0])
+        monkeypatch.setattr(image_check.time, 'monotonic', lambda: next(times))
+        image = Image(b'png', 'image/png')
+
+        def complete(backend, request, cancel):
+            seen.append(request)
+            if len(seen) == 2:
+                raise TransientError('e' * 100 + 'END')
+            return LLMResponse('BLUE 7419', 'complete', None, request.model)
+
+        monkeypatch.setattr(image_check.copilot_sdk.CopilotSDK, 'complete', complete)
+        assert image_check.measure('m1', image, 45) == {
+            'model': 'm1', 'result': 'correct', 'seconds': 2.5, 'tokens_in': None, 'error': '',
+            'reason': None}
+        assert seen[0] == LLMRequest(system='', messages=[Message('user', image_check.PROMPT)],
+                                     model='m1', timeout=45, images=[image])
+        assert image_check.measure('m2', image, 45) == {
+            'model': 'm2', 'result': 'error', 'seconds': 1.0, 'tokens_in': None,
+            'error': 'TransientError (other)', 'reason': 'other'}
+
+    def _run(self, monkeypatch, tmp_path, capsys, replies, leave=False, argv=None):
+        from src.llm import LLMResponse, Usage
+        state = tmp_path / 'state'
+        state.mkdir()
+        (state / 'old').mkdir()
+        monkeypatch.setattr(image_check, 'SESSION_STATE', str(state))
+        monkeypatch.setattr(image_check, 'run_process', lambda cmd, **k: SimpleNamespace(
+            stdout='GitHub Copilot CLI 9.9.9.\nmore\n', returncode=0))
+        seen = []
+
+        def complete(backend, request, cancel):
+            seen.append(request)
+            if leave:
+                (state / request.model).mkdir()
+            reply = replies[request.model]
+            if isinstance(reply, Exception):
+                raise reply
+            return LLMResponse(reply, 'complete', Usage(12, 3), request.model)
+
+        monkeypatch.setattr(image_check.copilot_sdk.CopilotSDK, 'complete', complete)
+        code = image_check.main(['--models', *replies] if argv is None else argv)
+        return code, capsys.readouterr().out, seen
+
+    def test_report(self, monkeypatch, tmp_path, capsys):
+        from src.llm import BackendUnavailableError, copilot_sdk
+        recorded = copilot_sdk.MODELS
+        code, out, seen = self._run(monkeypatch, tmp_path, capsys, {
+            'claude-haiku-5.5': 'BLUE 7419', 'gpt-6-luna': 'BLUE 749',
+            'grok-4.6': BackendUnavailableError('x' * 200 + 'Model "grok-4.6" is not available.')})
+        assert code == 0
+        assert 'Copilot CLI: 9.9.9' in out.splitlines()
+        assert 'more' not in out
+        lines = out.splitlines()
+        row = next(line for line in lines if line.startswith('claude-haiku-5.5'))
+        assert row.split()[1:5] == ['correct', '0.0', '12', 'images'] and row == row.rstrip()
+        assert any(line.split()[:2] == ['gpt-6-luna', 'misread'] for line in lines)
+        error = next(line for line in lines if line.startswith('grok-4.6'))
+        assert error.split()[1] == 'error' and error.split()[3] == '-'
+        assert error.endswith('  no images BackendUnavailableError (model_unavailable)')
+        assert 'mismatch' not in out
+        assert 'xx' not in out
+        assert 'session folders: 1 before, 0 new left after' in out
+        # every call carried the image, with the prompt; the refusal was lifted only meanwhile
+        assert all(r.images[0].data == image_check.text_png() and r.images[0].mime_type
+                   == 'image/png' and r.messages[0].content == image_check.PROMPT
+                   and r.timeout == 120 for r in seen)
+        assert copilot_sdk.MODELS is recorded
+
+    def test_defaults_all_models(self, monkeypatch, tmp_path, capsys):
+        from src.llm import copilot_cli
+        from src.llm import BackendUnavailableError
+        replies = {m.alias: 'BLUE 7419' if m.images else
+                   BackendUnavailableError(f'Model "{m.alias}" is not available.')
+                   for m in copilot_cli.MODELS}
+        code, out, seen = self._run(monkeypatch, tmp_path, capsys, replies, argv=['--timeout', '45'])
+        assert code == 0 and 'mismatch' not in out
+        assert [r.model for r in seen] == list(replies)
+        assert all(r.timeout == 45 and isinstance(r.timeout, int) for r in seen)
+        assert (f'\n{"model":<20} {"result":<13} {"seconds":>8} {"tokens in":>10}  '
+                f'{"recorded":<9} error\n' in out)
+        assert f'image: {len(image_check.text_png())} bytes, text \'BLUE 7419\'' in out
+        with pytest.raises(SystemExit):
+            image_check.main(['--models', 'no-such-model'])
+
+    def test_session_left_fails(self, monkeypatch, tmp_path, capsys):
+        code, out, _ = self._run(monkeypatch, tmp_path, capsys,
+                                 {'claude-haiku-5.5': 'BLUE 7419'}, leave=True)
+        assert code == 1
+        assert '1 new left after' in out
+
+    @pytest.mark.parametrize('errors, code, mismatched', [
+        ({'gpt-6-luna': 'auth'}, 1, ['gpt-6-luna (recorded True)']),  # a login failure never passes
+        ({'gpt-6-luna': 'other'}, 1, ['gpt-6-luna (recorded True)']),
+        ({'gpt-6-luna': 'unavailable', 'claude-haiku-5.5': 'unavailable'}, 1,   # none read it
+         ['claude-haiku-5.5 (recorded True)', 'gpt-6-luna (recorded True)']),
+        ({'gpt-6-luna': 'unavailable'}, 1, ['gpt-6-luna (recorded True)']),
+        ({'gpt-6-luna': 'ignored'}, 1, ['gpt-6-luna (recorded True)']),
+        ({'grok-4.6': 'unavailable'}, 0, []),       # recorded without: agrees
+        ({'grok-4.6': 'ignored'}, 0, []),
+        ({'grok-4.6': 'read'}, 1, ['grok-4.6 (recorded False)']),  # reads it now
+        ({'grok-4.6': 'auth'}, 1, []),              # agrees, but a login failure never passes
+        ({'grok-4.6': 'other'}, 1, []),
+        ({}, 0, []),
+    ])
+    def test_exit_code(self, monkeypatch, tmp_path, capsys, errors, code, mismatched):
+        from src.llm import AuthError, BackendUnavailableError, TransientError
+        made = {'auth': lambda: AuthError('not logged in, see /Users/someone'),
+                'other': lambda: TransientError('broken'),
+                'unavailable': lambda: BackendUnavailableError('Model "m" is not available.'),
+                'ignored': lambda: 'I see no image.', 'read': lambda: 'BLUE 7419'}
+        replies = {'claude-haiku-5.5': 'BLUE 7419', 'gpt-6-luna': 'BLUE 7419', 'grok-4.6': 'no'}
+        replies.update({m: made[kind]() for m, kind in errors.items()})
+        result, out, _ = self._run(monkeypatch, tmp_path, capsys, replies)
+        assert result == code
+        assert '/Users/someone' not in out
+        assert [line for line in out.splitlines() if line.startswith('mismatch')] == [
+            f'mismatch with ModelInfo.images: {m}' for m in mismatched]
+
+    @pytest.mark.parametrize('value, why', [
+        ('29', 'at least 30 seconds'), ('0', 'at least 30 seconds'), ('-5', 'at least 30 seconds'),
+        ('x', "not an integer: 'x'"), ('30.5', "not an integer: '30.5'")])
+    def test_timeout_refused(self, value, why, capsys):
+        with pytest.raises(SystemExit) as raised:
+            image_check.main(['--timeout', value])
+        assert raised.value.code == 2
+        assert why in capsys.readouterr().err
+
+    def test_timeout_least(self):
+        assert image_check.timeout_seconds('30') == 30
+
+    @pytest.mark.parametrize('reply', ['', '  \n '])
+    def test_empty_reply_fails(self, monkeypatch, tmp_path, capsys, reply):
+        code, out, _ = self._run(monkeypatch, tmp_path, capsys,
+                                 {'claude-haiku-5.5': 'BLUE 7419', 'gpt-6-luna': reply})
+        assert code == 1
+        row = next(line for line in out.splitlines() if line.startswith('gpt-6-luna'))
+        assert row.split()[1] == 'error' and row.endswith('  empty reply (no_reply)')
+        assert row.split()[3] == '12'  # the duration: test_empty_reply_measured
+
+    def test_empty_reply_measured(self, monkeypatch):
+        from src.llm import Image, LLMResponse
+        times = iter([10.0, 11.5])
+        monkeypatch.setattr(image_check.time, 'monotonic', lambda: next(times))
+        monkeypatch.setattr(image_check.copilot_sdk.CopilotSDK, 'complete',
+                            lambda backend, request, cancel: LLMResponse(' ', 'complete', None, 'm'))
+        assert image_check.measure('m', Image(b'png', 'image/png'), 45) == {
+            'model': 'm', 'result': 'error', 'seconds': 1.5, 'tokens_in': None,
+            'error': 'empty reply (no_reply)', 'reason': 'no_reply'}
+
+    def test_unreadable_session_folder_fails(self, monkeypatch, tmp_path, capsys):
+        def unreadable(path):
+            raise PermissionError(13, 'denied', path)
+        monkeypatch.setattr(image_check.os, 'listdir', unreadable)
+        code, out, _ = self._run(monkeypatch, tmp_path, capsys, {'claude-haiku-5.5': 'BLUE 7419'})
+        assert code == 1
+        assert 'session folders: the folder could not be read' in out.splitlines()
+        assert str(tmp_path) not in out
+
+    def test_session_folder_unreadable_afterwards_fails(self, monkeypatch, tmp_path, capsys):
+        real, calls = image_check.os.listdir, []
+
+        def later(path):
+            calls.append(path)
+            if len(calls) > 1:
+                raise PermissionError(13, 'denied', path)
+            return real(path)
+        monkeypatch.setattr(image_check.os, 'listdir', later)
+        code, out, _ = self._run(monkeypatch, tmp_path, capsys, {'claude-haiku-5.5': 'BLUE 7419'})
+        assert code == 1 and len(calls) == 2
+        assert 'session folders: the folder could not be read' in out.splitlines()
+
+    def test_missing_session_folder_is_empty(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(image_check, 'SESSION_STATE', str(tmp_path / 'none'))
+        assert image_check.session_folders() == set()
+
+    def test_client_stopped_before_the_count(self, monkeypatch, tmp_path, capsys):
+        """A folder the runtime removes only when the client stops (a late
+        delete) is not counted as left."""
+        from src.llm import copilot_sdk
+        from tests.test_copilot_sdk import FakeClient, _event
+        state = tmp_path / 'state'
+        state.mkdir()
+
+        class LateDelete(FakeClient):
+            async def stop(self):
+                (state / 'late').rmdir()
+                await super().stop()
+
+        async def respond(session, prompt):
+            (state / 'late').mkdir()
+            return _event('assistant.message', content='BLUE 7419')
+
+        monkeypatch.setattr(copilot_sdk, '_new_client', lambda: LateDelete(respond=respond))
+        monkeypatch.setattr(image_check, 'SESSION_STATE', str(state))
+        monkeypatch.setattr(image_check, 'run_process', lambda cmd, **k: SimpleNamespace(
+            stdout='', returncode=0))
+        assert image_check.main(['--models', 'claude-haiku-5.5']) == 0
+        assert 'session folders: 0 before, 0 new left after' in capsys.readouterr().out
+
+    def test_reason(self):
+        from src.llm import AuthError, BackendUnavailableError
+        assert image_check.reason(BackendUnavailableError('Model "x" is not available')) == \
+            'model_unavailable'
+        assert image_check.reason(BackendUnavailableError('no copilot program')) == 'other'
+        assert image_check.reason(ValueError('Model "x" is not available')) == 'other'
+        assert image_check.reason(AuthError('x')) == 'auth'
+
+    def test_refusal_lifted_during_the_calls(self, monkeypatch, tmp_path, capsys):
+        """A model recorded without images is called all the same, through
+        the backend's own complete (fake SDK client), with the image; the
+        client is stopped before the folders are counted."""
+        import base64
+        from src.llm import copilot_sdk
+        from tests.test_copilot_sdk import FakeClient, _event
+
+        async def respond(session, prompt):
+            return _event('assistant.message', content='BLUE 7419')
+
+        fake = FakeClient(respond=respond)
+        monkeypatch.setattr(copilot_sdk, '_new_client', lambda: fake)
+        monkeypatch.setattr(image_check, 'SESSION_STATE', str(tmp_path / 'none'))
+        monkeypatch.setattr(image_check, 'run_process', lambda cmd, **k: SimpleNamespace(
+            stdout='', returncode=3))
+        # recorded without images, reads it: shown, and the record is out of date
+        assert image_check.main(['--models', 'grok-4.6']) == 1
+        out = capsys.readouterr().out
+        assert any(line.split()[:2] == ['grok-4.6', 'correct'] for line in out.splitlines())
+        assert 'mismatch with ModelInfo.images: grok-4.6 (recorded False)' in out.splitlines()
+        (session,) = fake.sessions
+        assert session.options['model'] == 'grok-4.6'
+        [attachment] = session.kwargs['attachments']
+        assert base64.b64decode(attachment['data']) == image_check.text_png()
+        assert ('stop',) in fake.log  # the client was stopped (as at exit)
+        assert copilot_sdk._runtime._closed
+        assert 'Copilot CLI: unknown (exit 3)' in out
+        assert 'session folders: 0 before' in out

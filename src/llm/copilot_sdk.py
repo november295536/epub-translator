@@ -42,7 +42,9 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import base64
 import concurrent.futures
+import dataclasses
 # Imported now so that its exit hook (which shuts the executors down) is
 # registered before this module's, and so runs after it
 import concurrent.futures.thread  # noqa: F401
@@ -81,6 +83,11 @@ MISSING_SDK_MESSAGE = ('找不到 Copilot SDK（Python 套件 microsoft-copilot-
                        '請在專案的虛擬環境執行 pip install -r requirements.txt')
 MISSING_CLI_MESSAGE = ('找不到 copilot 程式：Copilot SDK 以已安裝的 GitHub Copilot CLI 作為執行環境，'
                        '請先安裝 Copilot CLI 並執行 copilot login')
+# The image types sent (PNG measured: scripts/verify/pdf_image_check.py), by
+# the file extension of their display name, and the size of one image at most
+IMAGE_TYPES = {'image/png': 'png', 'image/jpeg': 'jpeg'}
+IMAGE_MAX_BYTES = 10 * 1024 * 1024
+IMAGES_REFUSED_MESSAGE = '此模型不接受圖片輸入（或未經測試），請改選模型'
 NOT_LOGGED_IN_MESSAGE = f'Copilot SDK 沒有已登入的帳號，{AUTH_HINT}'
 
 # The SDK logs failures it also raises (with tracebacks) and the runtime's
@@ -123,6 +130,30 @@ def session_options(request: LLMRequest) -> dict:
     if request.effort:
         options['inference'] = {'reasoning_effort': request.effort}
     return options
+
+
+def _mime_type(image) -> str:
+    """The image's MIME type, normalised (no parameters, lower case);
+    ValueError (a caller's mistake: no call could take it) for an empty
+    image, one over IMAGE_MAX_BYTES or a type outside IMAGE_TYPES."""
+    mime = image.mime_type.split(';')[0].strip().lower()
+    if not image.data or len(image.data) > IMAGE_MAX_BYTES or mime not in IMAGE_TYPES:
+        raise ValueError(f'not an image this backend sends: {len(image.data)} bytes of '
+                         f'{image.mime_type!r} (PNG or JPEG, 1 byte to {IMAGE_MAX_BYTES} bytes)')
+    return mime
+
+
+def _attachments(request: LLMRequest) -> dict:
+    """The `attachments` argument of `send_and_wait` for the request's
+    images (inline base64 blobs); none without images. ValueError for an
+    image `_mime_type` refuses."""
+    if not request.images:
+        return {}
+    types = [_mime_type(image) for image in request.images]
+    return {'attachments': [
+        {'type': 'blob', 'data': base64.b64encode(image.data).decode('ascii'),
+         'mimeType': mime, 'displayName': f"page-{n}.{IMAGE_TYPES[mime]}"}
+        for n, (image, mime) in enumerate(zip(request.images, types), 1)]}
 
 
 def _error(error: Exception, messages: List[str]) -> LLMError:
@@ -279,18 +310,31 @@ class CopilotSDK:
     name = 'copilot-sdk'
     default_model = CopilotCLI.default_model
     auth_hint = AUTH_HINT
-    capabilities = CopilotCLI.capabilities
+    # As copilot-cli's, and images (for the models whose ModelInfo has them)
+    capabilities = dataclasses.replace(CopilotCLI.capabilities, images=True)
 
     def list_models(self) -> List[ModelInfo]:
         return list(MODELS)
 
     def complete(self, request: LLMRequest,
                  cancel: threading.Event) -> LLMResponse:
+        deadline = time.monotonic() + request.timeout
         if cancel.is_set():
             raise CancelledError('cancelled')
-        deadline = time.monotonic() + request.timeout
+        if not request.model:
+            # None named: the default, also for the session (never the runtime's own)
+            request = dataclasses.replace(request, model=self.default_model)
+        if request.images and not any(m.images for m in MODELS if m.alias == request.model):
+            # Before any call: every call of this model with images would fail alike
+            raise BackendUnavailableError(f'{IMAGES_REFUSED_MESSAGE}：{request.model}')
+        # Built here, so a bad image fails before any session
+        extra = _attachments(request)
+        prompt = flatten_prompt(request)
+        # After all preparation: a request past its deadline is never submitted
+        if time.monotonic() >= deadline:
+            raise CallTimeoutError(f'{self.name} timed out after {request.timeout:g} s')
         stop = asyncio.Event()
-        future = _runtime.submit(self._turn(request, flatten_prompt(request), stop, cancel), stop)
+        future = _runtime.submit(self._turn(request, prompt, stop, cancel, extra), stop)
         try:
             while True:
                 try:
@@ -315,11 +359,12 @@ class CopilotSDK:
             _runtime.stop_turn(stop)
 
     async def _turn(self, request: LLMRequest, prompt: str, stop: asyncio.Event,
-                    cancel: threading.Event) -> LLMResponse:
+                    cancel: threading.Event, extra: Optional[dict] = None) -> LLMResponse:
         """One request in a fresh session, deleted afterwards (also when
         `stop` is set: the turn is aborted first). The caller's `cancel` is
         checked too before each step (`stop` follows it only at the caller's
-        next poll). Raises only LLMErrors."""
+        next poll). `extra`: further arguments of `send_and_wait` (the
+        attachments). Raises only LLMErrors."""
         usages, messages = [], []
         idle = asyncio.Event()
 
@@ -352,7 +397,8 @@ class CopilotSDK:
             session.on(record)
             check()  # the caller may have given up while the session was created
             running = True
-            reply = await _until(session.send_and_wait(prompt, timeout=request.timeout), stop)
+            reply = await _until(session.send_and_wait(
+                prompt, timeout=request.timeout, **(extra or {})), stop)
             running = False  # raised: aborted (a timeout leaves the turn running)
         except Exception as e:
             raise _error(e, messages)

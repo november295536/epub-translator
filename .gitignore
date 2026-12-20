@@ -34,3 +34,8 @@ uploads/
 
 # Process logs (src/core/proclog.py), beside projects/
 logs/
+
+# PDFs (real books lie in the checkout for testing): never commit one
+*.[pP][dD][fF]
+# Local PDF test books (copyrighted, never commit)
+test-pdfs/

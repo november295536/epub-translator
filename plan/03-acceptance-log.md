@@ -8426,3 +8426,42 @@ first on `de0b3fd` and passes now, and the round asked for no mutation run. No r
 - Real books: no record of a real project was produced or checked in this work
   (`run_records_check.py` was run on invented projects only).
 - Lines changed after the final mutation pass: only tests and documents.
+
+## Image input (copilot-sdk only)
+
+`LLMRequest.images` (PNG or JPEG, at most 10 MB each) is sent by `copilot-sdk` only, as inline blob
+attachments, for the models whose `ModelInfo.images` is set; other models, `claude-cli` and
+`copilot-cli` refuse a request with images before any call. Evidence for `ModelInfo.images`:
+`scripts/verify/pdf_image_check.py`, REAL calls, one per Copilot model, with a generated PNG of
+the invented text `BLUE 7419` (670 bytes, hand-made 5x7 pixel font; no book page).
+
+### Probe run (final code of the PR, REAL calls: 20)
+
+```
+python3 scripts/verify/pdf_image_check.py      -> exit 0
+Copilot CLI: 1.0.128
+session folders: 440 before, 0 new left after (counted after the SDK client was stopped)
+```
+
+| model | result | input tokens | recorded |
+|---|---|---|---|
+| claude-sonnet-5.5, claude-sonnet-5, claude-opus-5.5, claude-haiku-5.5 | correct | 216-218 | images |
+| claude-haiku-4.5 | correct | 224 | images |
+| gpt-6.2-sol, gpt-6.2-astra, gpt-6.1-sol, gpt-6.1-terra, gpt-6-sol, gpt-6-astra, gpt-5.6-sol, gpt-5.6-luna | correct | 170 | images |
+| gpt-6-luna | misread | 170 | images |
+| gemini-4-carbon, gemini-4-hydrogen | correct | 1224 | images |
+| grok-4.7 | correct | 1693 | images |
+| gemini-4-argon, gemini-3.8-flash, grok-4.6 | error: BackendUnavailableError (model_unavailable) | - | no images |
+
+No mismatch with `ModelInfo.images`. Earlier runs during the reviews (same CLI version) gave the
+same split; which GPT models misread a digit varied between runs (`gpt-6.1-sol`, `gpt-6-luna`,
+`gpt-5.6-sol`, `gpt-6-astra` each at least once), so a misread counts as taking images. The three
+unavailable models answered `Model "…" is not available` with and without an image on 1.0.128;
+they stay in `MODELS`, recorded without images (not measured). No other change of the backend's
+behaviour from 1.0.114 was seen.
+
+### Not verified
+
+- JPEG input (only PNG was sent for real); images near the 10 MB cap; several images in one
+  request; real PDF page images (the PDF stage does not exist yet).
+- How the runtime rejects an image it cannot take (no such message was observed).

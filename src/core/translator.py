@@ -404,7 +404,7 @@ class _Session:
             except BaseException as e:
                 # Recorded first, whatever it is (codes and class name only)
                 self.record(kind, time.monotonic() - started, events.error_outcome(e), error=e,
-                            chars_in=chars_in)
+                            chars_in=chars_in, images=request.images)
                 if (not isinstance(e, LLMError) or isinstance(
                         e, (RateLimitError, AuthError, BackendUnavailableError, CancelledError))):
                     raise
@@ -430,7 +430,7 @@ class _Session:
             # Recorded once its check is known (checked)
             self.pending = (kind, time.monotonic() - started, {
                 'usage': response.usage, 'chars_in': chars_in, 'chars_out': len(response.text),
-                'truncated': response.stop_reason == 'truncated'})
+                'images': request.images, 'truncated': response.stop_reason == 'truncated'})
             return clean(response.text)
         self.fail('transient', self.attempts[-1][0])
 
