@@ -142,10 +142,13 @@ class TestCopilotSDK:
         from src.llm import CallTimeoutError
         made = []
         monkeypatch.setattr(copilot_sdk, '_new_client', lambda: made.append(1))
+        from types import SimpleNamespace
+        monkeypatch.setattr(copilot_sdk, 'time', SimpleNamespace(monotonic=lambda: 5.0))
         request = _req(images=[PNG])
-        request.timeout = 0
-        with pytest.raises(CallTimeoutError):
+        request.timeout = 0  # the clock stands still: due exactly now
+        with pytest.raises(CallTimeoutError, match='^copilot-sdk timed out after 0 s$'):
             CopilotSDK().complete(request, threading.Event())
+        assert copilot_sdk._runtime._loop is None  # nothing was submitted
         assert made == []
 
     def test_bad_image_fails_before_any_session(self, monkeypatch):

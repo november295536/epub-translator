@@ -6377,11 +6377,14 @@ class TestPdfImageCheck:
         assert result == code
         assert '/Users/someone' not in out
 
-    @pytest.mark.parametrize('value', ['29', '0', '-5', 'x', '30.5'])
-    def test_timeout_refused(self, value, capsys):
+    @pytest.mark.parametrize('value, why', [
+        ('29', 'at least 30 seconds'), ('0', 'at least 30 seconds'), ('-5', 'at least 30 seconds'),
+        ('x', "not an integer: 'x'"), ('30.5', "not an integer: '30.5'")])
+    def test_timeout_refused(self, value, why, capsys):
         with pytest.raises(SystemExit) as raised:
             image_check.main(['--timeout', value])
         assert raised.value.code == 2
+        assert why in capsys.readouterr().err
 
     def test_timeout_least(self):
         assert image_check.timeout_seconds('30') == 30
@@ -6393,7 +6396,17 @@ class TestPdfImageCheck:
         assert code == 1
         row = next(line for line in out.splitlines() if line.startswith('gpt-6-luna'))
         assert row.split()[1] == 'error' and row.endswith('  empty reply (no_reply)')
-        assert row.split()[3] == '12'
+        assert row.split()[2] == '0.0' and row.split()[3] == '12'
+
+    def test_empty_reply_measured(self, monkeypatch):
+        from src.llm import Image, LLMResponse
+        times = iter([10.0, 11.5])
+        monkeypatch.setattr(image_check.time, 'monotonic', lambda: next(times))
+        monkeypatch.setattr(image_check.copilot_sdk.CopilotSDK, 'complete',
+                            lambda backend, request, cancel: LLMResponse(' ', 'complete', None, 'm'))
+        assert image_check.measure('m', Image(b'png', 'image/png'), 45) == {
+            'model': 'm', 'result': 'error', 'seconds': 1.5, 'tokens_in': None,
+            'error': 'empty reply (no_reply)', 'reason': 'no_reply'}
 
     def test_unreadable_session_folder_fails(self, monkeypatch, tmp_path, capsys):
         def unreadable(path):
@@ -6401,8 +6414,21 @@ class TestPdfImageCheck:
         monkeypatch.setattr(image_check.os, 'listdir', unreadable)
         code, out, _ = self._run(monkeypatch, tmp_path, capsys, {'claude-haiku-5.5': 'BLUE 7419'})
         assert code == 1
-        assert 'session folders: the folder could not be read' in out
+        assert 'session folders: the folder could not be read' in out.splitlines()
         assert str(tmp_path) not in out
+
+    def test_session_folder_unreadable_afterwards_fails(self, monkeypatch, tmp_path, capsys):
+        real, calls = image_check.os.listdir, []
+
+        def later(path):
+            calls.append(path)
+            if len(calls) > 1:
+                raise PermissionError(13, 'denied', path)
+            return real(path)
+        monkeypatch.setattr(image_check.os, 'listdir', later)
+        code, out, _ = self._run(monkeypatch, tmp_path, capsys, {'claude-haiku-5.5': 'BLUE 7419'})
+        assert code == 1 and len(calls) == 2
+        assert 'session folders: the folder could not be read' in out.splitlines()
 
     def test_missing_session_folder_is_empty(self, monkeypatch, tmp_path):
         monkeypatch.setattr(image_check, 'SESSION_STATE', str(tmp_path / 'none'))
