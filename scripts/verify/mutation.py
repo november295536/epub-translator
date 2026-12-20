@@ -79,6 +79,7 @@ FILES = [
     'scripts/verify/phase8_extraction_compare.py', 'scripts/verify/phase8_brief_sample.py',
     'scripts/verify/phase9_copilot_overhead.py', 'scripts/verify/phase10_effort_check.py',
     'scripts/verify/phase12_sdk_check.py', 'scripts/verify/run_records_check.py',
+    'scripts/verify/pdf_image_check.py',
 ]
 MODULE_REF = re.compile(r'\bsrc\.(core|epub|web|glossary|llm)\b')
 OK = ('killed',)  # any other status, known or not, fails the run
