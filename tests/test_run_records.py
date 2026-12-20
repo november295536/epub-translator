@@ -172,7 +172,7 @@ def test_backends_raise_call_timeout_on_timeout():
     from src.llm import cli, copilot_sdk
     assert issubclass(CallTimeoutError, TransientError)
     assert 'raise CallTimeoutError(' in inspect.getsource(cli.CLIBackend.complete)
-    assert inspect.getsource(copilot_sdk.CopilotSDK.complete).count('raise CallTimeoutError(') == 2
+    assert inspect.getsource(copilot_sdk.CopilotSDK.complete).count('raise CallTimeoutError(') == 3
     assert isinstance(copilot_sdk._error(TimeoutError('slow'), []), CallTimeoutError)
 
 
