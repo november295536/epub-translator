@@ -5,7 +5,8 @@ Status: PRELIMINARY. Date: 2026-12-20/21. Branch `spike/pdf-bakeoff`. No change 
 Goal: a PDF → EPUB front stage, so that a PDF book can go through the existing pipeline
 (extract → blocks → segments → translate → review → export). Before writing it we pick an
 existing PDF extractor by measurement. This document records the method, the numbers and a
-preliminary choice. Two sections are left open for the orchestrator (marked TODO).
+preliminary choice. Section 7 is left open for the orchestrator (marked TODO); section 8
+records the model repair trial.
 
 Privacy: the two sample books are copyrighted. They are called *book A* and *book B* here; no
 title, identifier or text of theirs appears in this document or in the scripts, and neither
@@ -309,4 +310,146 @@ TODO (orchestrator).
 
 ## 8. Model repair trial (copilot-sdk, with vs without page image)
 
-TODO (orchestrator).
+Date 2026-12-21. Question: after Docling, does one model call per page repair what Docling
+gets wrong (code line breaks and print-wrapped lines, tables, OCR), and what does the page
+image add over text alone?
+
+### 8.1 Method (`scripts/verify/pdf_repair_trial.py`)
+
+- **Pages**: book A sub 3 (prose, paragraph runs on to the next page), 7, 8, 10 (MATLAB,
+  Python+R, Python+R code), 11 (table); book B sub 3 (prose, continues on the next page) and
+  sub 6 (chart, caption, numbered list).
+- **Input per page**: (a) Docling's items on that page as HTML, built from Docling's JSON
+  (re-run with `--to json --image-export-mode placeholder`, same settings as section 5) by
+  page provenance; Docling merges a paragraph across a page break into one item with one
+  character span per page, so only this page's span is given; (b) the PyMuPDF text layer, one
+  printed line per line as `x y size font | text`; (c) variant IMG only: the page from
+  `pdftoppm -r 150 -gray` as PNG. One short prompt (in the script) asks for XHTML body content
+  in a fixed tag set (p, h1–h4, pre/code, table/tr/th/td, ul/ol/li, figure/img/figcaption, em,
+  strong, sup, sub, a), header and folio left out, words as printed, code exact with
+  print-wrapped lines joined, chart text not written out.
+- **Check and retry**: well-formed XML, allowed tags and attributes only, recall/precision
+  against the page's text layer (text-based: ≥ 0.95 / ≥ 0.97; scanned: ≥ 0.85 / ≥ 0.95, the
+  OCR layer holds chart labels that should stay in the figure), code tokens in order ≥ 0.97.
+  A failed reply gets one retry with the problems listed (first prompt, reply, feedback), as
+  `translate_segment` does.
+- **Backend**: the image-capable `CopilotSDK` of PR #20 (not yet merged, imported from its
+  worktree), effort `low`, 4 calls at a time; models `claude-sonnet-5.5` and `gpt-6.2-sol`
+  (both 1x); then `gpt-6.2-sol` at `medium` on the three code pages.
+- **Scores**: the bake-off's `score` per page, plus
+  - *code, logical lines*: the printed monospace lines with their print-wrapped continuations
+    joined (a line indented deeper than its statement's first line whose first token would
+    not have fitted on the line before; a hyphen after a letter at the break dropped). On the
+    3 code pages: 77 logical lines from 113 printed lines, **28 of them wrapped** (11, 12, 5
+    per page), **18 of those wrapped inside a comment**. Checked by hand against the page
+    images: all 28 are real wraps and the indented program-output lines on sub 8 are
+    correctly not joined. The heuristic misses **4 more wraps** on sub 10 that the layout
+    set flush left (no hanging indent: a `print(...)` line and three output lines); corrected
+    by hand below. A logical line counts as found when one output line equals it, whitespace
+    ignored;
+  - *table*: the reference is PyMuPDF `find_tables` on the page: 22 rows × 3 columns (the
+    page image agrees); cells matched in the same row and column after whitespace and minus
+    sign normalisation;
+  - *OCR (book B)*: output words not in the scanner's OCR layer / OCR-layer words not in the
+    output; every difference was then sorted by hand against the page image.
+- The same scores for Docling's own page HTML are the baseline. Calls: 28 + 1 retry at `low`,
+  6 at `medium`: **35 calls**.
+
+### 8.2 Results
+
+Recall/precision: mean over the 5 book A pages and the 2 book B pages (book B against the
+scanner's OCR, which is imperfect: agreement, not truth). Code columns: sums over the 3 code
+pages. Seconds and tokens: all calls of the row (7 pages; retries included), as reported by
+the SDK.
+
+| Run | A recall / precision | B recall / precision | code `<pre>` multi-line | wrapped lines joined (of 28; +4 flush-left) | comment wraps joined | logical lines found | tokens in order | table rows×cols, cells | B: OCR corrections / new errors | calls | retries | s (sum) | tokens in / out (sum) |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Docling alone | 0.997 / 0.996 | 0.983 / 0.922 | 0 of 6 | 0 (+0) | 0 / 18 | 1 / 77 | 0.993 | 22×3, 66/66 | 1 / 3 (2 truncated endings, 1 glued pair); 47 chart words as 44 paragraphs | — | — | — | — |
+| sonnet-5.5 TEXT low | 1.000 / 1.000 | 0.972 / 0.992 | 5 of 5 | 28 (+4) | 18 / 18 | 73 / 73* | 0.986 | 22×3, 66/66 | 5 / 0 | 8 | 1 | 44 | 27169 / 6343 |
+| sonnet-5.5 IMG low | 1.000 / 1.000 | 0.965 / 0.997 | 5 of 5 | 28 (+4) | 18 / 18 | 73 / 73* | 0.986 | 22×3, 66/66 | 2 / 0 | 7 | 0 | 43 | 34711 / 5539 |
+| gpt-6.2-sol TEXT low | 1.000 / 1.000 | 0.965 / 0.997 | 5 of 5 | 28 (+4) | 18 / 18 | 73 / 73* | 0.986 | 22×3, 66/66 | 2 / 0 | 7 | 0 | 62 | 15866 / 3814 |
+| gpt-6.2-sol IMG low | 1.000 / 1.000 | 0.965 / 0.997 | 5 of 5 | 28 (+0) | 18 / 18 | 69 / 73* | 0.986 | 22×3, 66/66 | 2 / 0 | 7 | 0 | 67 | 26685 / 3839 |
+| gpt-6.2-sol TEXT medium (code pages) | 1.000 / 1.000 | — | 5 of 5 | 28 (+4) | 18 / 18 | 73 / 73* | 0.986 | — | — | 3 | 0 | 26 | 6165 / 1453 |
+| gpt-6.2-sol IMG medium (code pages) | 1.000 / 1.000 | — | 5 of 5 | 28 (+4) | 18 / 18 | 73 / 73* | 0.986 | — | — | 3 | 0 | 32 | 10862 / 1640 |
+
+\* With the 4 flush-left wraps of sub 10 counted by hand: 73 logical lines. The script's own
+count (77, those 4 wraps as 8 lines) gives 69/77 for every row joining them and 77/77 for
+gpt-6.2-sol IMG low, the one run that left them split. Indentation of the found lines matched
+the print in all but 2 lines on sub 8 (indented program output) in every run.
+
+Notes on the columns:
+
+- **Code**: every run turned Docling's 6 one-line code blocks into 5 multi-line `<pre>`
+  blocks (Docling had split one block in two) and joined all 28 indented wraps, hyphenated
+  ones included. *Tokens in order* falls from Docling's 0.993 to 0.986 for that reason only:
+  an identifier split by the layout as `ab-` / `cd` is 3 source tokens and joined is 1 output token (on sub 8 all 5
+  differing token runs are such joins); no code token was changed, dropped or reordered in
+  any run.
+- **Table**: Docling's table is already cell-exact on this page (22×3, 66/66); the models kept
+  it so. Nothing to repair here.
+- **Book B**: Docling's ocrmac text had 3 errors on sub 3 (two truncated endings, a word
+  glued to the next across an em dash) and put 47 chart-label words into 44 paragraphs on sub
+  6. Every run fixed all 3 (the scanner's OCR layer had them right) and dropped the chart
+  text. Against the scanner's OCR, every run made the same 2 corrections on sub 3 (a
+  run-together pair split; the footnote marker restored as `<sup>`; the scorer, which strips
+  tags, counts the marker as a changed word) and sonnet TEXT 3 more in the chart's title above
+  the plot (which it kept as text; the other runs left it in the figure), with no new error in
+  any run. The models also restored the italics. Remaining "missing" words are chart
+  labels and the item numbers of the list (now an `<ol>`). The scanner's OCR of this book is
+  already good, so these pages test choosing between two OCR readings, not reading the image
+  for a word both got wrong.
+- **Retry**: 1 in 29 calls at `low`: sonnet TEXT left R's `<-` unescaped in a code block
+  (not well-formed); the retry fixed it. All 35 final replies passed the check.
+
+### 8.3 What the image adds
+
+On these 7 pages, nothing measurable: the scores of TEXT and IMG are identical for each model,
+except that gpt-6.2-sol IMG at `low` left the 4 flush-left wraps split (following what the page
+shows; at `medium` it joined them) and sonnet TEXT kept and corrected a chart title. The image
+costs **+1.55 to 1.7 k input tokens per page** (sonnet: 3.3 k → 5.0 k, +52%; gpt: 2.3 k →
+3.8 k, +68%), +5–10% time, and no extra output. The text layer plus Docling's structure already
+carry what the repair needs. Where the image could matter (a scan without an OCR layer, or a
+much worse one, figure/text decisions) was not in this sample.
+
+### 8.4 Cost for a 300-page book (one call per page, TEXT, `low`)
+
+| | per page (mean) | 300 pages | wall time, 4 at a time |
+|---|---|---|---|
+| claude-sonnet-5.5 | 5.5 s, 3.4 k in / 0.8 k out | ~300 premium requests (1x), ~1.0 M in / 0.24 M out | ~7 min |
+| gpt-6.2-sol | 8.8 s, 2.3 k in / 0.55 k out | ~300 premium requests (1x), ~0.7 M in / 0.16 M out | ~11 min |
+
+Plus about 3% retries (1 in 29). IMG adds ~0.5 M input tokens per book and no requests.
+Copilot bills premium requests, not tokens, so the count of calls is the cost: calling only the
+pages that need repair (code, scanned pages, pages where a check fails) instead of every page
+cuts it in proportion.
+
+### 8.5 Conclusion
+
+**Yes, a text-only model pass after Docling repairs what Docling gets wrong, and the image adds
+nothing on this sample.** At effort `low`, both models rebuilt every code block with its lines
+(0 → 5 multi-line blocks), rejoined all 28 indented print wraps (18 inside comments) and, in
+3 of 4 runs, the 4 flush-left ones, without changing a code token; fixed all of Docling's OCR
+errors on the scan and removed its chart-text paragraphs, with no new error; kept the
+already-correct table and prose. One call per page, about 6–9 s, 1 premium request; 1 retry
+in 29. Recommendation for the front stage: Docling, then one copilot-sdk TEXT call per page that
+needs it (code pages, scanned pages, pages failing a check), with this check-and-retry; this
+replaces the hand-written code rebuild from PyMuPDF spans of section 6. Keep the outline for
+heading levels. Pick sonnet-5.5 for speed or gpt-6.2-sol for fewer tokens; both were equal on
+quality. Revisit the image for scans without a usable OCR layer.
+
+Limits: 7 pages, one run per configuration (no repeat to measure variance), one scan with good
+OCR, and one table that Docling already got right.
+
+**Copilot leftovers**: `~/.copilot/session-state/` 440 folders before and after the first run,
+441 before and after the second (the +1 between runs came from another Copilot program); rows
+in `~/.copilot/session-store.db` `sessions`/`turns` 46/38 before and after both runs. No session
+was left behind and nothing entered the store.
+
+Command (replies kept in a scratch folder with `--out`, never committed):
+
+```text
+PYTHONPATH=<image-input worktree>:<PyMuPDF site-packages> venv/bin/python scripts/verify/pdf_repair_trial.py \
+    --doc A=SUB_A.pdf,testset.json,docling.json --doc B=SUB_B.pdf,testset.json,docling.json \
+    --page A:3 --page A:7 --page A:8 --page A:10 --page A:11 --page B:3 --page B:6 --out DIR --json FILE
+# then: --page A:7 --page A:8 --page A:10 --models gpt-6.2-sol --effort medium
+```
