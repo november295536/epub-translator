@@ -73,7 +73,7 @@ class TestDefaults:
         listed = CopilotCLI().list_models()
         assert [m.alias for m in listed] == [m.alias for m in MODELS]
         assert [m.efforts for m in listed] == [m.efforts for m in MODELS]
-        assert not any(m.images for m in listed)
+        assert all(m.images is False for m in listed)
         assert not any(m.images for m in ClaudeCLI().list_models())
         assert any(m.images for m in MODELS)  # the shared list is unchanged
         assert FakeBackend().list_models() == [ModelInfo('fake-model', 'Fake', '', images=True)]
@@ -158,7 +158,7 @@ class TestCLIBackendsRefuse:
         monkeypatch.setattr(cli, 'run_process', lambda *a, **k: started.append(a))
         cancel = threading.Event()
         cancel.set()
-        with pytest.raises(CancelledError):
+        with pytest.raises(CancelledError, match='^cancelled$'):
             backend.complete(_req(model=backend.default_model, images=[PNG]), cancel)
         assert started == []
 
