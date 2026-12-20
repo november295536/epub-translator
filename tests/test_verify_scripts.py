@@ -6327,8 +6327,8 @@ class TestPdfImageCheck:
         assert 'Copilot CLI: 9.9.9' in out.splitlines()
         assert 'more' not in out
         lines = out.splitlines()
-        assert any(line.split()[:2] == ['claude-haiku-5.5', 'correct'] and line.split()[3] == '12'
-                   for line in lines)
+        row = next(line for line in lines if line.startswith('claude-haiku-5.5'))
+        assert row.split()[1:5] == ['correct', '0.0', '12', 'images'] and row == row.rstrip()
         assert any(line.split()[:2] == ['gpt-6-luna', 'misread'] for line in lines)
         error = next(line for line in lines if line.startswith('grok-4.6'))
         assert error.split()[1] == 'error' and error.split()[3] == '-'
@@ -6374,6 +6374,8 @@ class TestPdfImageCheck:
         ({'grok-4.6': 'unavailable'}, 0, []),       # recorded without: agrees
         ({'grok-4.6': 'ignored'}, 0, []),
         ({'grok-4.6': 'read'}, 1, ['grok-4.6 (recorded False)']),  # reads it now
+        ({'grok-4.6': 'auth'}, 1, []),              # agrees, but a login failure never passes
+        ({'grok-4.6': 'other'}, 1, []),
         ({}, 0, []),
     ])
     def test_exit_code(self, monkeypatch, tmp_path, capsys, errors, code, mismatched):
