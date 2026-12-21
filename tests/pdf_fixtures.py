@@ -16,7 +16,7 @@ FIGURE_RECT = (72, 200, 272, 320)   # top-left coordinates, page 5
 # What the fake rebuild model answers per page
 REBUILT = {
     1: '<p>A Sample Book</p>',
-    2: ('<h2>Chapter One</h2>\n<p>The first paragraph has a note<sup>1</sup> here.</p>\n'
+    2: ('<h2>Chapter One</h2>\n<p>The first paragraph has a note<sup class="noteref">1</sup> here.</p>\n'
         '<p class="open">This paragraph runs on to the next page and ends with hyph-</p>\n'
         '<aside class="footnote"><sup>1</sup> A note at the foot.</aside>'),
     3: ('<p class="cont">enated words across the break.</p>\n'

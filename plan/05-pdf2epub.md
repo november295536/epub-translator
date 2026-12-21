@@ -68,8 +68,10 @@ invisible, render mode 3, or in GlyphLessFont, over a page-sized image), `image`
 - Figures: Docling's picture items → `figures.json`
   `[{"id": "fig-0045-1", "page": 45, "bbox": [x0, y0, x1, y1], "file": "images/fig-0045-1.png", "source": "raster|render"}]`.
   A figure that is one embedded raster image covering the whole box (≥ 97 %), gray or RGB
-  without a soft mask, is extracted as is (original bytes and resolution); anything else
-  (vector drawing, composite, CMYK, transparency) is rendered from its bbox, clipped to the
+  without a soft mask, placed upright and unflipped on an unrotated page with no text or vector
+  drawing inside the box, is extracted as is (original bytes and resolution); anything else
+  (vector drawing, composite, CMYK, transparency, labels or arrows on the picture, a rotated
+  placement or page) is rendered from its bbox, clipped to the
   page, at `figure_dpi` (default 300); a box with nothing left on the page is skipped with a
   `warning` (shown in the report). Ornaments are figures too; the rebuild decides whether to
   use them.
@@ -121,14 +123,15 @@ call is retried once with the problems):
 
 | tags | attributes |
 |---|---|
-| `p h1 h2 h3 h4 pre code blockquote ul ol li table tr th td figure img figcaption em strong sup sub a aside` | `alt`, `src` (a figure id) on `img`; `href` on `a`; `start` (a positive integer), `type` (`1 a A i I`) on `ol`; `colspan`, `rowspan` on `th`/`td`; `class` only: `smallcaps` on `h1`–`h4`, `footnote` on `aside`, `cont` / `open` on `p` |
+| `p h1 h2 h3 h4 pre code blockquote ul ol li table tr th td figure img figcaption em strong sup sub a aside` | `alt`, `src` (a figure id) on `img`; `href` on `a`; `start` (a positive integer), `type` (`1 a A i I`) on `ol`; `colspan`, `rowspan` on `th`/`td`; `class` only: `smallcaps` on `h1`–`h4`, `footnote` on `aside`, `noteref` on `sup`, `cont` / `open` on `p` |
 
 Rules given to the model (the spike prompt, plus):
 - headings: level and text from the structure; a heading printed in capitals takes the
   structure's capitalisation and `class="smallcaps"`;
 - `class="cont"` on a first paragraph that continues the previous page, `class="open"` on a
   last paragraph that continues on the next page (judged with the neighbour images);
-- footnotes: the marker as `<sup>N</sup>` in the text, the note as
+- footnotes: the marker as `<sup class="noteref">N</sup>` in the text (any other superscript a
+  plain `<sup>`), the note as
   `<aside class="footnote"><sup>N</sup> text</aside>` where it is printed;
 - figures: `<figure><img src="fig-…" alt="short description"/><figcaption>…</figcaption></figure>`;
   no text from inside a chart;
@@ -140,8 +143,9 @@ and the **word-difference list** (words a reading has that the rebuild lacks, an
 computed by `word_diff`) → `{"issues": [{"kind", "found", "expected", "where"}]}`.
 
 The **fix** call (rebuild conversation continued) when there are issues: fix what the image
-confirms, keep the rest. The result passes the shape gate again (if it fails, the rebuilt
-XHTML is kept and the page is `disputed`).
+confirms, keep the rest. The result passes the shape gate again and must not be empty when the
+rebuild was not (if it fails, the rebuilt XHTML is kept and the page is `disputed`). A check
+reply whose `issues` is not a list of objects is unusable (asked again, then `disputed`).
 
 ```json
 {"version": 1, "page": 45, "status": "ok|disputed|failed|edited|approved",
@@ -174,19 +178,21 @@ Assemble (no model call):
 - chapters: a new XHTML file at each structure entry of level ≤ 2 (a part gets its own short
   file); pages before the first entry form a front-matter file; with `source: "inferred"`, at
   each `h1`;
-- footnotes: a note's label is its first `<sup>` (at any depth); notes a marker links to are
+- footnotes: a note's label is its first `<sup>` (at any depth); markers are only
+  `sup.noteref` (a plain `<sup>`, e.g. an exponent, is never altered); notes a marker links to are
   collected per chapter, moved to its end as `<aside epub:type="footnote" id="fn-N">`,
   markers become `<a epub:type="noteref" href="#fn-N">`, numbered per chapter; a note no
-  marker links to is no footnote (reading systems hide those): without a label it is appended
-  to the note before it (a note continued from the previous page), else it stays in place as
-  a visible `aside`;
+  marker links to is no footnote (reading systems hide those): without a label, as the first
+  note of its page, it is appended to the note before it when that one ended on the previous
+  page (a note continued from the previous page; also over three pages), else it stays in
+  place as a visible `aside`;
 - links: `href` kept only for an http(s) or mailto URL; any other `<a>` (`www.…`, `#…`) is
   unwrapped, its text kept;
 - code: every `<pre>` becomes one text-only `<code>` (the exporter keeps a listing with markup
   in English);
 - figures: `src="fig-…"` → the image file; an unknown id: the figure is kept without the image
   and the page is reported;
-- `cont`/`open` classes are removed; `smallcaps` and `footnote` stay (CSS).
+- `cont`/`open`/`noteref` classes are removed; `smallcaps` and `footnote` stay (CSS).
 
 Write EPUB 3: `mimetype`, `META-INF/container.xml`, OPF (title, author, language `en`,
 identifier `urn:uuid:` from the PDF digest), `nav.xhtml` and `toc.ncx` from the structure (both,

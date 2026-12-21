@@ -16,9 +16,10 @@ from src.pdf.extract import figures_from_docling, save_figure
 from src.pdf.pages import PageInput, convert_page, image_blank, needs_work, run_pages
 from src.pdf.probe import probe
 from src.pdf.settings import SettingError, merge, parse_pages, parse_range
-from src.pdf.structure import StructureError, build, find_offset, find_toc_pages, outline_entries
+from src.pdf.readings import word_diff
+from src.pdf.structure import StructureError, build, find_offset, find_toc_pages, outline_entries, parse_issues
 from src.pdf.workdir import WorkDir
-from src.pdf.xhtml import shape_problems
+from src.pdf.xhtml import shape_problems, text_of
 
 from tests import pdf_fixtures as pf
 
@@ -129,6 +130,29 @@ def test_figure_raster_only_when_it_is_the_whole_figure_in_plain_colours(tmp_pat
     with open(work.file(figures[4]['file']), 'rb') as fh:
         assert pymupdf.Pixmap(fh.read()).width == 32
     assert figures[5]['file'] is None and 'not on the page' in figures[5]['warning']
+
+
+def test_figure_raster_not_taken_when_painted_over_rotated_or_on_a_rotated_page(tmp_path):
+    doc = pymupdf.open()
+    page = doc.new_page(width=pf.W, height=pf.H)
+    page.insert_image(pymupdf.Rect(72, 40, 172, 100), stream=pf._png())       # a label on it
+    page.insert_text((80, 70), 'label', fontsize=9)
+    page.insert_image(pymupdf.Rect(72, 120, 172, 180), stream=pf._png())      # an arrow on it
+    page.draw_line((80, 130), (150, 170))
+    page.insert_image(pymupdf.Rect(72, 200, 132, 300), stream=pf._png(), rotate=90)   # placed sideways
+    page.insert_image(pymupdf.Rect(72, 320, 172, 380), stream=pf._png())      # plain: taken as is
+    boxes = ([72, 40, 172, 100], [72, 120, 172, 180], [72, 200, 132, 300], [72, 320, 172, 380])
+    figures = [{'id': f'fig-0001-{n}', 'page': 1, 'bbox': b} for n, b in enumerate(boxes, start=1)]
+    work = WorkDir(str(tmp_path / 'w'))
+    work.ensure()
+    for f in figures:
+        save_figure(doc, f, work, 72)
+    assert [f['source'] for f in figures] == ['render', 'render', 'render', 'raster']
+    # The same plain image on a rotated page is rendered
+    page.set_rotation(90)
+    f = {'id': 'fig-0001-9', 'page': 1, 'bbox': boxes[3]}
+    save_figure(doc, f, work, 72)
+    assert f['source'] == 'render'
 
 
 # ---------------------------------------------------------------- structure
@@ -256,6 +280,32 @@ def test_page_gate_retry_then_disputed_when_the_fix_fails_the_gate(tmp_path):
     assert [c['outcome'] for c in record['calls']] == ['rejected', 'accepted', 'accepted', 'rejected']
 
 
+def test_page_empty_fix_keeps_the_rebuild_as_disputed(tmp_path):
+    fake = FakeBackend(responder=pf.responder(fixed={2: ''}))
+    record = convert_page(_page_input(tmp_path), SETTINGS, caller(fake), 'd')
+    assert record['status'] == 'disputed' and record['fixed'] is False
+    assert record['xhtml'] == pf.REBUILT[2]
+    assert [c['outcome'] for c in record['calls']] == ['accepted', 'accepted', 'rejected']
+
+
+def test_check_issue_that_is_not_an_object_is_an_unusable_reply(tmp_path):
+    assert parse_issues('{"issues": ["The final paragraph is missing"]}') == (None, 'unusable_reply')
+    assert parse_issues('{"issues": [{"kind": "text"}]}') == ([{'kind': 'text'}], None)
+    fake = FakeBackend([pf.REBUILT[3], '{"issues": ["The final paragraph is missing"]}',
+                        '{"issues": ["still a sentence"]}'])
+    record = convert_page(_page_input(tmp_path, page=3), SETTINGS, caller(fake), 'd')
+    # asked again, then disputed: the page does not pass as having no issues
+    assert [c['kind'] for c in record['calls']] == ['rebuild', 'check', 'check']
+    assert record['status'] == 'disputed' and record['issues'][0]['kind'] == 'check_failed'
+
+
+def test_text_of_separates_cells_items_and_blocks_not_inline():
+    xhtml = ('<table><tr><th>Name</th><th>Value</th></tr><tr><td>alpha</td><td>1</td></tr></table>'
+             '<ul><li>one</li><li>t<em>w</em>o</li></ul><p>x<sup>2</sup> y</p>')
+    assert text_of(xhtml).split() == ['Name', 'Value', 'alpha', '1', 'one', 'two', 'x2', 'y']
+    assert word_diff(['Name Value alpha 1 one two x2 y'], xhtml) == ([], [])
+
+
 def test_page_failed_after_its_budget_and_transient_errors_retried(tmp_path):
     fake = FakeBackend([TransientError('t'), TransientError('t')])
     record = convert_page(_page_input(tmp_path), SETTINGS, caller(fake), 'd')
@@ -369,9 +419,9 @@ def test_assembly_join_keeps_hyphen_before_capital_and_not_across_a_failed_page(
 
 
 def test_assembly_footnotes_numbered_per_chapter_unknown_figure_reported():
-    pages = {1: '<h1>A</h1><p>x<sup>1</sup></p><aside class="footnote"><sup>1</sup> n1</aside>',
-             2: '<p>y<sup>1</sup></p><aside class="footnote"><sup>1</sup> n2</aside>',
-             3: '<h1>B</h1><p>z<sup>4</sup></p><aside class="footnote"><sup>4</sup> n3</aside>'
+    pages = {1: '<h1>A</h1><p>x<sup class="noteref">1</sup></p><aside class="footnote"><sup>1</sup> n1</aside>',
+             2: '<p>y<sup class="noteref">1</sup></p><aside class="footnote"><sup>1</sup> n2</aside>',
+             3: '<h1>B</h1><p>z<sup class="noteref">4</sup></p><aside class="footnote"><sup>4</sup> n3</aside>'
                 '<figure><img src="fig-0003-9" alt=""/><figcaption>cap</figcaption></figure>'}
     a = assemble(_records(pages), False, {})
     first, second = _html(a.chapters[0]), _html(a.chapters[1])
@@ -405,7 +455,7 @@ def test_assembly_keeps_only_web_and_mail_links_and_plain_code():
 
 
 def test_assembly_footnotes_nested_label_continued_and_unlinked():
-    pages = {1: '<h1>A</h1><p>x<sup>1</sup></p><aside class="footnote"><p><sup>1</sup> first part</p></aside>',
+    pages = {1: '<h1>A</h1><p>x<sup class="noteref">1</sup></p><aside class="footnote"><p><sup>1</sup> first part</p></aside>',
              2: '<p>y</p><aside class="footnote"><p>second part.</p></aside>'
                 '<aside class="footnote"><sup>7</sup> no marker here</aside>'}
     html = _html(assemble(_records(pages), False, {}).chapters[0])
@@ -416,6 +466,38 @@ def test_assembly_footnotes_nested_label_continued_and_unlinked():
     # A note no marker links to stays visible where it is, not a footnote
     assert '<p>y</p>\n<aside class="footnote"><sup>7</sup> no marker here</aside>' in html
     assert html.count('epub:type="footnote"') == 1
+
+
+def test_assembly_label_less_note_joins_only_from_the_page_before():
+    pages = {1: '<h1>A</h1><p>x<sup class="noteref">1</sup></p><aside class="footnote"><sup>1</sup> one</aside>',
+             2: '<p>y</p><aside class="footnote">two</aside>',
+             3: '<p>z</p><aside class="footnote">three.</aside>',
+             4: '<p>w</p>',
+             5: '<p>v</p><aside class="footnote">* Values in dollars.</aside>'}
+    html = _html(assemble(_records(pages), False, {}).chapters[0])
+    # a note over three pages is one footnote
+    assert html.endswith('<aside class="footnote" id="fn-1" epub:type="footnote"><sup>1</sup> one two three.</aside>')
+    # an unnumbered note pages later stays on its page
+    assert '<p>v</p>\n<aside class="footnote">* Values in dollars.</aside>' in html
+    # not the first note of its page: stays too
+    pages = {1: '<h1>A</h1><p>x<sup class="noteref">1</sup></p><aside class="footnote"><sup>1</sup> one</aside>',
+             2: '<p>y<sup class="noteref">2</sup></p><aside class="footnote"><sup>2</sup> two</aside>'
+                '<aside class="footnote">* other</aside>'}
+    html = _html(assemble(_records(pages), False, {}).chapters[0])
+    assert '<aside class="footnote">* other</aside>' in html and '<sup>2</sup> two</aside>' in html
+
+
+def test_assembly_links_only_explicit_markers_not_exponents():
+    pages = {1: '<h1>A</h1><p>x<sup>2</sup> grows<sup class="noteref">2</sup></p>'
+                '<aside class="footnote"><sup>2</sup> a note</aside>'}
+    html = _html(assemble(_records(pages), False, {}).chapters[0])
+    assert ('<p>x<sup>2</sup> grows<sup><a epub:type="noteref" href="#fn-1" id="fnref-1">1</a></sup></p>'
+            in html)
+    assert 'class="noteref"' not in html
+    # a page with only an exponent: nothing linked, the note stays visible
+    pages = {1: '<h1>A</h1><p>x<sup>2</sup></p><aside class="footnote"><sup>2</sup> a note</aside>'}
+    html = _html(assemble(_records(pages), False, {}).chapters[0])
+    assert '<p>x<sup>2</sup></p>\n<aside class="footnote"><sup>2</sup> a note</aside>' == html.split('\n', 1)[1]
 
 
 # ---------------------------------------------------------------- settings

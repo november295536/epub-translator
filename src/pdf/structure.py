@@ -66,9 +66,11 @@ def parse_issues(text: str):
     """(issues, None) from a check reply, or (None, 'unusable_reply')."""
     data = json_object(text)
     issues = data.get('issues') if data else None
-    if not isinstance(issues, list):
+    # an issue that is not an object (a bare sentence) is a finding the
+    # page would lose: the reply is unusable, so it is asked again
+    if not isinstance(issues, list) or not all(isinstance(i, dict) for i in issues):
         return None, 'unusable_reply'
-    return [i for i in issues if isinstance(i, dict)], None
+    return issues, None
 
 
 def parse_entries(text: str):

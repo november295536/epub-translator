@@ -42,7 +42,7 @@ Hints (use them, but the image decides):
 {hints}
 Reply with the XHTML fragment only: no code fences, no comments, no <html>/<body>.
 Tags allowed: """ + TAG_LIST + """.
-Attributes allowed: alt and src on img (src: a figure id of the FIGURES list), href on a, start and type on ol, colspan and rowspan on th/td, and class only as follows: class="smallcaps" on h1-h4, class="footnote" on aside, class="cont" or class="open" (or class="cont open") on p. Nothing else.
+Attributes allowed: alt and src on img (src: a figure id of the FIGURES list), href on a, start and type on ol, colspan and rowspan on th/td, and class only as follows: class="smallcaps" on h1-h4, class="footnote" on aside, class="noteref" on sup, class="cont" or class="open" (or class="cont open") on p. Nothing else.
 Rules:
 - Leave out the running header, the page number and any page footer.
 - Keep the printed words exactly: do not add, drop, reword, translate, correct or complete text (keep the author's misspellings). A paragraph cut off at the page end stays cut off.
@@ -50,7 +50,7 @@ Rules:
 - Italic and bold as printed: <em>, <strong>.
 - Headings: level and text from the BOOK STRUCTURE when given, else h1 chapter title, h2 section, h3 subsection. A heading printed in capitals or small capitals takes the capitalisation of the structure and class="smallcaps".
 - A first paragraph that continues a paragraph of the previous page (judge with the previous page's image: its last line does not end the paragraph) gets class="cont"; a last paragraph that continues on the next page gets class="open".
-- Footnotes: the marker in the text as <sup>N</sup>; the note itself as <aside class="footnote"><sup>N</sup> text of the note</aside> where it is printed.
+- Footnotes: the marker in the text as <sup class="noteref">N</sup> (any other superscript, e.g. an exponent, as plain <sup>); the note itself as <aside class="footnote"><sup>N</sup> text of the note</aside> where it is printed.
 - A chart, photo or drawing: <figure><img src="FIGURE ID" alt="short description"/><figcaption>its caption</figcaption></figure> with the id from the FIGURES list (no src when none fits); do not write out the text inside a chart or drawing. A decorative ornament may be left out.
 - Code: one <pre><code> per code block, plain text only (no tags inside it), one printed line per line, characters and indentation exactly as printed. The print layout wrapped long lines: a continuation (indented under the line it continues) is joined back onto that line (no hyphen added at the break; a hyphen the layout inserted is dropped). Program output printed in the code stays on its own lines.
 - A numbered list that continues the numbering of the previous page keeps it: <ol start="N"> (type="a", "A", "i" or "I" for letters or roman numerals).
@@ -80,7 +80,7 @@ HINT_STRUCTURE = ('- BOOK STRUCTURE: the headings of the book, decided once for 
 HINT_FIGURES = '- FIGURES: the pictures an extractor found on the page, with their ids and positions.'
 
 CHECK = """You check a rebuilt book page against the PAGE IMAGE.
-Below: the hints the rebuild had, then the REBUILT XHTML. The rebuild was asked to: leave out running headers, page numbers and footers; keep every printed word exactly (no corrections); join prose words hyphenated at line ends; join print-wrapped code lines back; put charts and pictures in <figure> without their inner text; write a heading printed in capitals with the capitalisation of the BOOK STRUCTURE plus class="smallcaps" (not an issue); use the heading levels of the BOOK STRUCTURE when given (else h1/h2/h3 for chapter/section/subsection); write footnote markers as <sup>N</sup> and notes as <aside class="footnote">; mark paragraphs continuing from or to the neighbour pages with class="cont" / class="open" (judged from images you do not have: not an issue).
+Below: the hints the rebuild had, then the REBUILT XHTML. The rebuild was asked to: leave out running headers, page numbers and footers; keep every printed word exactly (no corrections); join prose words hyphenated at line ends; join print-wrapped code lines back; put charts and pictures in <figure> without their inner text; write a heading printed in capitals with the capitalisation of the BOOK STRUCTURE plus class="smallcaps" (not an issue); use the heading levels of the BOOK STRUCTURE when given (else h1/h2/h3 for chapter/section/subsection); write footnote markers as <sup class="noteref">N</sup> and notes as <aside class="footnote">; mark paragraphs continuing from or to the neighbour pages with class="cont" / class="open" (judged from images you do not have: not an issue).
 {hints}
 Read the image line by line and list EVERY place where the XHTML differs from what is printed, judged by those rules: a wrong, missing or extra character, word, digit or symbol (code above all), a missing or extra line, sentence or block, wrong reading order, wrong structure (table cells, list, heading level, code block, figure), italic/bold lost or added.
 Do not report differences the rules ask for. Report only what you can see in the image.
@@ -225,6 +225,15 @@ def _gate(text: str):
     return (xhtml, problems), ('shape' if problems else None)
 
 
+def _fix_gate(text: str):
+    """The gate for a fix: also refuses an empty fix (the rebuild it would
+    replace has content, so the page would be lost)."""
+    value, problem = _gate(text)
+    if problem is None and not value[0].strip():
+        return value, 'empty'
+    return value, problem
+
+
 def _diff_note(pi: PageInput, xhtml: str) -> tuple[str, dict]:
     missing, extra = word_diff(pi.readings, xhtml)
     note = DIFF_NOTE.format(missing=' '.join(missing[:DIFF_LIST_MAX]) or '(none)',
@@ -288,7 +297,7 @@ def convert_page(pi: PageInput, settings: dict, caller: Caller, digest: str) -> 
     messages += [Message('assistant', reply.text),
                  Message('user', FIX.format(issues=json.dumps(issues, ensure_ascii=False, indent=0)))]
     fixed = caller.call(kind='fix', segment=segment, messages=messages, images=images, log=log,
-                        parse=_gate, retry_unusable=False, **rebuild)
+                        parse=_fix_gate if rebuilt.strip() else _gate, retry_unusable=False, **rebuild)
     if fixed is None or fixed.problem:
         record['status'] = 'disputed'
         return record

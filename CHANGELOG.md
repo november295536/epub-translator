@@ -20,10 +20,11 @@ Newest first. Each pull request that changes `src/`, `translate.py` or
   the page files without converting pages. A page is skipped as blank only
   when its image shows nothing; contents pages given with `--toc-pages` win
   over the outline. Figures are taken as embedded only when one gray/RGB
-  bitmap without transparency is the whole figure, else rendered.
+  bitmap without transparency is the whole figure, upright on an unrotated
+  page with no text or drawing over it, else rendered.
   Assembly joins paragraphs across pages, splits chapters at part/chapter
-  headings, moves footnotes a marker links to to the chapter end (EPUB
-  noteref/footnote; other notes stay visible), keeps only http(s)/mailto
+  headings, moves footnotes a marker (`<sup class="noteref">`) links to to the
+  chapter end (EPUB noteref/footnote; other notes stay visible), keeps only http(s)/mailto
   links, makes code listings plain text, and resolves figures; the EPUB 3 has `nav.xhtml` and `toc.ncx` and passes
   EPUBCheck. `report.html` shows every page. `--init` creates the
   translation project. Work directory `pdf-work/<name>/` (ignored by git).

@@ -21,7 +21,7 @@ ATTRIBUTES = {'img': {'alt', 'src'}, 'a': {'href'}, 'th': {'colspan', 'rowspan'}
 OL_VALUES = {'start': re.compile(r'[1-9]\d{0,5}'), 'type': re.compile(r'[1aAiI]')}
 # The class values allowed per tag
 CLASSES = {'h1': {'smallcaps'}, 'h2': {'smallcaps'}, 'h3': {'smallcaps'}, 'h4': {'smallcaps'},
-           'aside': {'footnote'}, 'p': {'cont', 'open'}}
+           'aside': {'footnote'}, 'p': {'cont', 'open'}, 'sup': {'noteref'}}
 FIGURE_ID = re.compile(r'fig-\d{4}-\d+')
 
 PARSER = etree.XMLParser(resolve_entities=False, no_network=True, recover=False)
@@ -97,11 +97,32 @@ def shape_problems(xhtml: str) -> list[str]:
     return problems
 
 
+# Elements whose text is a separate run of words (cells, items, captions)
+_SEPARATED = BLOCK_TAGS + ('li', 'tr', 'th', 'td', 'figcaption')
+
+
 def text_of(xhtml: str) -> str:
-    """The text of a fragment (blocks separated by newlines); '' when it
-    does not parse."""
+    """The text of a fragment: blocks, list items, table cells and captions
+    separated by newlines, inline elements not; '' when it does not parse."""
     try:
         root = parse_fragment(xhtml)
     except etree.XMLSyntaxError:
         return ''
-    return '\n'.join(''.join(el.itertext()) for el in root)
+    out: list[str] = []
+
+    def walk(el):
+        separated = el.tag in _SEPARATED
+        if separated:
+            out.append('\n')
+        out.append(el.text or '')
+        for child in el:
+            if isinstance(child.tag, str):
+                walk(child)
+            out.append(child.tail or '')
+        if separated:
+            out.append('\n')
+
+    for el in root:
+        if isinstance(el.tag, str):
+            walk(el)
+    return re.sub(r'\n+', '\n', ''.join(out)).strip('\n')

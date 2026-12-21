@@ -107,6 +107,26 @@ def _overlap(a, b) -> float:
     return inter / union if union > 0 else 0.0
 
 
+def _upright(transform) -> bool:
+    """Whether an image is placed without rotation or flip."""
+    a, b, c, d = transform[:4]
+    return abs(b) < 1e-6 and abs(c) < 1e-6 and a > 0 and d > 0
+
+
+def _painted_over(page, clip) -> bool:
+    """Whether text or vector drawings fall inside `clip` (labels or arrows
+    on a picture, lost if the raster alone were taken)."""
+    for block in page.get_text('dict', clip=clip)['blocks']:
+        if block.get('type') == 0 and any(span['text'].strip() for line in block['lines']
+                                          for span in line['spans']):
+            return True
+    for drawing in page.get_drawings():
+        r = drawing['rect']
+        if r.x0 < clip.x1 and r.x1 > clip.x0 and r.y0 < clip.y1 and r.y1 > clip.y0:
+            return True
+    return False
+
+
 def save_figure(doc, figure: dict, work: WorkDir, figure_dpi: int) -> None:
     """Write the figure's image file; sets `file` and `source` (both None
     and `warning` set when the box has nothing on the page)."""
@@ -122,7 +142,10 @@ def save_figure(doc, figure: dict, work: WorkDir, figure_dpi: int) -> None:
               if info.get('xref') and _cover(info['bbox'], box) >= RASTER_COVER
               and _overlap(box, info['bbox']) >= 0.8]
     data, ext = None, 'png'
-    if len(raster) == 1:
+    # Taken as is only when upright on an unrotated page and nothing is
+    # painted over it; else rendered
+    if len(raster) == 1 and page.rotation == 0 and _upright(raster[0]['transform']) \
+            and not _painted_over(page, clip):
         try:
             img = doc.extract_image(raster[0]['xref'])
             # CMYK (inverted when taken as is) or a soft mask (a black

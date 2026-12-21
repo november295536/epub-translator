@@ -9,12 +9,14 @@
 - a new chapter at each h1/h2 (a structure from the outline or the contents:
   part and chapter headings), or at each h1 (`inferred`); what comes before
   the first is a front-matter chapter;
-- footnotes: matched to their markers on the same page (the label is the
-  note's first `<sup>`, at any depth), moved to the end of their chapter as
+- footnotes: matched to their markers (`<sup class="noteref">`; a plain
+  `<sup>` is never altered) on the same page (the label is the note's first
+  `<sup>`, at any depth), moved to the end of their chapter as
   `<aside epub:type="footnote" id="fn-N">`, markers become
   `<a epub:type="noteref" href="#fn-N">`, numbered per chapter; a note no
   marker links to is not a footnote (reading systems hide those): without a
-  label it continues the note before it and is appended to it, else it stays
+  label, as the first note of its page, it continues the note before it when
+  that one ended on the previous page and is appended to it, else it stays
   where it is as a visible aside;
 - links: `href` kept only for an http(s) or mailto URL, any other `<a>` is
   unwrapped (its text kept);
@@ -22,7 +24,7 @@
   its characters kept);
 - figures: `src="fig-…"` → the image file; an unknown id: the figure keeps
   its caption without the image and the page is reported;
-- `cont`/`open` classes removed; `smallcaps` and `footnote` stay."""
+- `cont`/`open`/`noteref` classes removed; `smallcaps` and `footnote` stay."""
 
 from __future__ import annotations
 
@@ -174,8 +176,9 @@ def _page_elements(page: int, xhtml: str, problems: list, next_note: list) -> li
         if el.tag == 'aside' and 'footnote' in _classes(el):
             continue
         for sup in el.iter('sup'):
+            # only an explicit marker: a plain <sup> (an exponent) is never altered
             label = (sup.text or '').strip()
-            if label in notes and len(sup) == 0:
+            if 'noteref' in _classes(sup) and label in notes and len(sup) == 0:
                 sup.set(_NOTE, notes.pop(label))
     for el in elements:
         el.set(_PAGE, str(page))
@@ -242,20 +245,27 @@ def _chapter(n: int, elements: list, figure_files: dict, images: dict, problems:
     linked = {sup.get(_NOTE) for el in elements if not (el.tag == 'aside' and el.get(_NOTE))
               for sup in el.iter('sup') if sup.get(_NOTE)}
     # A note a marker links to is a footnote (moved to the end); one without
-    # a label continues the note before it; any other stays a visible aside
-    body, notes, previous = [], [], None
+    # a label that is the first note of its page continues the note before
+    # it when that one ended on the page before; any other stays a visible
+    # aside
+    body, notes, previous, previous_page, note_pages = [], [], None, None, set()
     for el in elements:
         if not (el.tag == 'aside' and el.get(_NOTE)):
             body.append(el)
             continue
+        page = int(el.get(_PAGE))
+        first_on_page = page not in note_pages
+        note_pages.add(page)
         if el.get(_NOTE) in linked:
             notes.append(el)
-        elif _label_sup(el) is None and previous is not None:
+        elif (_label_sup(el) is None and previous is not None and first_on_page
+              and previous_page == page - 1):
             _join(previous, el)
+            previous_page = page
             continue
         else:
             body.append(el)
-        previous = el
+        previous, previous_page = el, page
     # Footnotes: numbered per chapter in the order of their notes
     numbers = {}
     for i, note in enumerate(notes, start=1):
@@ -306,7 +316,7 @@ def _chapter(n: int, elements: list, figure_files: dict, images: dict, problems:
                 if parent is not None:
                     parent.remove(fig)
         for node in el.iter():
-            classes = _classes(node) - {'cont', 'open'}
+            classes = _classes(node) - {'cont', 'open', 'noteref'}
             _set_classes(node, classes)
             for key in (_NOTE, _PAGE):
                 if key in node.attrib:
