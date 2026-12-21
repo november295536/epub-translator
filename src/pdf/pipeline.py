@@ -91,7 +91,8 @@ def run(pdf_path: str, work_dir: str, *, out: str | None = None, from_step: str 
     result = Result()
     state, error = 'failed', None
     try:
-        result = _steps(work, doc, pdf_sha, settings, forced, redo, out, caller, progress)
+        result = _steps(work, doc, pdf_sha, settings, forced, redo, out, caller, progress,
+                        pages_kept=from_step == 'generate')
         state = 'completed'
         return result
     except RunStopped as e:
@@ -110,7 +111,9 @@ def run(pdf_path: str, work_dir: str, *, out: str | None = None, from_step: str 
 
 
 def _steps(work: WorkDir, doc, pdf_sha: str, settings: dict, forced, redo, out, caller: Caller,
-           progress) -> Result:
+           progress, pages_kept: bool = False) -> Result:
+    """`pages_kept` (--from generate): no page is converted but those named
+    in `redo`; the EPUB is assembled from the page files as they are."""
     # 1 probe
     info = work.read_json('probe.json')
     if forced('probe') or not info or info.get('pdf_sha256') != pdf_sha or info.get('version') != PROBE_VERSION:
@@ -151,6 +154,8 @@ def _steps(work: WorkDir, doc, pdf_sha: str, settings: dict, forced, redo, out, 
         raise ConversionError(f'the page range is past the last page ({doc.page_count})')
     todo = []
     for p in pages:
+        if pages_kept and p not in redo:
+            continue
         pi = page_input(work, doc, docling, info, structure, figures, p)
         digest = inputs_digest(pi, settings)
         if needs_work(work.read_page(p), digest, p in redo):

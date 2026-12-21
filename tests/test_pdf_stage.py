@@ -13,10 +13,10 @@ from src.pdf import calls as calls_mod
 from src.pdf.assemble import assemble, serialize
 from src.pdf.calls import Caller, PdfEvents, RunStopped
 from src.pdf.extract import figures_from_docling, save_figure
-from src.pdf.pages import PageInput, convert_page, needs_work
+from src.pdf.pages import PageInput, convert_page, image_blank, needs_work, run_pages
 from src.pdf.probe import probe
 from src.pdf.settings import SettingError, merge, parse_pages, parse_range
-from src.pdf.structure import build, find_offset, find_toc_pages, outline_entries
+from src.pdf.structure import StructureError, build, find_offset, find_toc_pages, outline_entries
 from src.pdf.workdir import WorkDir
 from src.pdf.xhtml import shape_problems
 
@@ -46,6 +46,7 @@ def caller(backend, tmp_path=None, cancel=None):
     '<table><tr><th colspan="2">h</th></tr><tr><td rowspan="2">x</td><td>y</td></tr></table>',
     '<figure><img src="fig-0012-1" alt="x"/><figcaption>c</figcaption></figure><aside class="footnote">n</aside>',
     '<p>Caf&eacute; &amp; more</p>' .replace('&eacute;', 'é'),
+    '<ol start="4" type="a"><li>continued from the previous page</li></ol>',
 ])
 def test_gate_accepts_the_allowed_shape(xhtml):
     assert shape_problems(xhtml) == []
@@ -60,6 +61,9 @@ def test_gate_accepts_the_allowed_shape(xhtml):
     ('<figure><img src="images/a.png" alt=""/></figure>', 'figure id'),
     ('loose text<p>a</p>', 'inside a block'),
     ('<em>a</em>', 'inside a block'),
+    ('<ol start="0"><li>a</li></ol>', 'ol@start'),
+    ('<ol type="x"><li>a</li></ol>', 'ol@type'),
+    ('<ul start="3"><li>a</li></ul>', 'ul@start'),
 ])
 def test_gate_refuses_anything_else(xhtml, part):
     assert any(part in p for p in shape_problems(xhtml))
@@ -98,6 +102,33 @@ def test_figures_are_numbered_per_page_and_taken_as_raster_or_rendered(tmp_path)
     assert [f['source'] for f in figures] == ['raster', 'render']
     with open(work.file(figures[0]['file']), 'rb') as fh:
         assert pymupdf.Pixmap(fh.read()).width == 100
+
+
+def test_figure_raster_only_when_it_is_the_whole_figure_in_plain_colours(tmp_path):
+    doc = pymupdf.open()
+    page = doc.new_page(width=pf.W, height=pf.H)
+    cmyk = pymupdf.Pixmap(pymupdf.csCMYK, pymupdf.IRect(0, 0, 50, 30), False)
+    cmyk.set_rect(cmyk.irect, (0, 200, 200, 0))
+    page.insert_image(pymupdf.Rect(72, 40, 172, 100), pixmap=cmyk)
+    rgba = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 50, 30), True)
+    rgba.set_rect(rgba.irect, (200, 0, 0, 128))
+    page.insert_image(pymupdf.Rect(72, 120, 172, 180), pixmap=rgba)
+    # A bitmap plot with vector axes around it: the bitmap is 85% of the box
+    page.insert_image(pymupdf.Rect(72, 200, 172, 260), stream=pf._png())
+    page.draw_line((72, 260), (72 + 100 / 0.85, 260))
+    page.insert_image(pymupdf.Rect(72, 300, 172, 360), stream=pf._png())   # the whole figure
+    figures = [{'id': f'fig-0001-{n}', 'page': 1, 'bbox': box} for n, box in enumerate(
+        ([72, 40, 172, 100], [72, 120, 172, 180], [72, 200, 72 + 100 / 0.85, 260], [72, 300, 172, 360],
+         [400, 500, 600, 700], [500, 10, 600, 20]), start=1)]
+    work = WorkDir(str(tmp_path / 'w'))
+    work.ensure()
+    for f in figures:
+        save_figure(doc, f, work, 72)
+    assert [f['source'] for f in figures] == ['render', 'render', 'render', 'raster', 'render', None]
+    # Clipped to the page; a box off the page is skipped with a warning
+    with open(work.file(figures[4]['file']), 'rb') as fh:
+        assert pymupdf.Pixmap(fh.read()).width == 32
+    assert figures[5]['file'] is None and 'not on the page' in figures[5]['warning']
 
 
 # ---------------------------------------------------------------- structure
@@ -154,6 +185,23 @@ def test_no_outline_and_no_contents_is_inferred(tmp_path):
     s = build(doc, ['text'] * doc.page_count, WorkDir(str(tmp_path / 'w')), SETTINGS, caller(fake))
     assert s['source'] == 'inferred' and s['entries'] == []
     assert len(fake.requests[0].images) == doc.page_count   # the first pages, asked which are contents
+
+
+def test_contents_pages_given_win_over_the_outline(tmp_path):
+    doc = pymupdf.open(pf.make_book(str(tmp_path / 'b.pdf')))   # with an outline
+    built = {'entries': [{'level': 2, 'label': '1', 'title': 'Chapter One', 'page': '1'}]}
+    fake = FakeBackend([json.dumps(built), json.dumps({'issues': []})])
+    texts = [doc[i].get_text() for i in range(doc.page_count)]
+    s = build(doc, texts, WorkDir(str(tmp_path / 'w')), dict(SETTINGS, toc_pages=[1, 1]), caller(fake))
+    assert s['source'] == 'contents' and s['toc_pages'] == [1, 1]
+    assert build(doc, texts, WorkDir(str(tmp_path / 'w')), SETTINGS, caller(FakeBackend([])))['source'] == 'outline'
+
+
+def test_finding_contents_without_a_usable_reply_is_an_error_not_inferred(tmp_path):
+    doc = pymupdf.open(pf.make_book(str(tmp_path / 'b.pdf'), outline=False))
+    fake = FakeBackend([TransientError('t'), TransientError('t')])
+    with pytest.raises(StructureError, match='no usable reply'):
+        build(doc, ['text'] * doc.page_count, WorkDir(str(tmp_path / 'w')), SETTINGS, caller(fake))
 
 
 # ---------------------------------------------------------------- one page
@@ -221,8 +269,42 @@ def test_blank_page_makes_no_call(tmp_path):
     fake = FakeBackend([])
     pi = _page_input(tmp_path, layer='')
     pi.docling = ''
+    pi.image_blank = True
     record = convert_page(pi, SETTINGS, caller(fake), 'd')
     assert record['status'] == 'ok' and record['xhtml'] == '' and record['blank'] and not fake.requests
+
+
+def test_page_nothing_read_but_something_printed_is_rebuilt(tmp_path):
+    # A stylised title or a scan Docling could not read: no text, no
+    # figure, but ink on the page image
+    doc = pymupdf.open()
+    page = doc.new_page(width=pf.W, height=pf.H)
+    (tmp_path / 'blank.png').write_bytes(page.get_pixmap(dpi=100).tobytes('png'))
+    page.insert_text((72, 300), 'PART ONE', fontsize=30)
+    (tmp_path / 'ink.png').write_bytes(page.get_pixmap(dpi=100).tobytes('png'))
+    assert image_blank(str(tmp_path / 'blank.png')) and not image_blank(str(tmp_path / 'ink.png'))
+    pi = _page_input(tmp_path, layer='')
+    pi.docling, pi.image_blank = '', False
+    fake = FakeBackend(['<h1>Part One</h1>', json.dumps({'issues': []})])
+    record = convert_page(pi, SETTINGS, caller(fake), 'd')
+    assert record['xhtml'] == '<h1>Part One</h1>' and 'blank' not in record
+
+
+def test_failed_redo_keeps_the_previous_xhtml(tmp_path):
+    work = WorkDir(str(tmp_path / 'w'))
+    work.ensure()
+    pi = _page_input(tmp_path)
+    for status, kept in (('edited', 'edited'), ('ok', 'disputed')):
+        work.write_page(2, {'page': 2, 'status': status, 'xhtml': '<p>by hand</p>', 'rebuilt': '<p>r</p>',
+                            'issues': [], 'inputs': 'old', 'calls': [{'kind': 'rebuild'}]})
+        run_pages(work, [(pi, 'new')], SETTINGS, caller(FakeBackend([TransientError('t')] * 2)))
+        rec = work.read_page(2)
+        assert (rec['status'], rec['xhtml'], rec['inputs']) == (kept, '<p>by hand</p>', 'old')
+        assert [i['kind'] for i in rec['issues']] == ['redo_failed'] and len(rec['calls']) == 3
+    # No XHTML before: the page is failed
+    work.write_page(2, {'page': 2, 'status': 'failed', 'xhtml': '', 'inputs': 'old', 'calls': []})
+    run_pages(work, [(pi, 'new')], SETTINGS, caller(FakeBackend([TransientError('t')] * 2)))
+    assert work.read_page(2)['status'] == 'failed' and work.read_page(2)['inputs'] == 'new'
 
 
 def test_auth_error_stops_and_rate_limit_waits(tmp_path, monkeypatch):
@@ -231,6 +313,7 @@ def test_auth_error_stops_and_rate_limit_waits(tmp_path, monkeypatch):
     with pytest.raises(RunStopped):
         convert_page(_page_input(tmp_path), SETTINGS, c, 'd')
     assert isinstance(c.stop_error, AuthError)
+    assert c.cancel.is_set()   # the other workers' calls and waits end too
     monkeypatch.setattr(calls_mod, 'resume_delay', lambda e: 0.01)
     fake = FakeBackend([RateLimitError('limit'), pf.REBUILT[3], json.dumps({'issues': []})])
     record = convert_page(_page_input(tmp_path, page=3), SETTINGS, caller(fake), 'd')
@@ -296,6 +379,43 @@ def test_assembly_footnotes_numbered_per_chapter_unknown_figure_reported():
     assert 'href="#fn-1"' in second and '<sup>1</sup> n3' in second
     assert '<figure><figcaption>cap</figcaption></figure>' in second
     assert a.problems == [(3, 'figure without an image (fig-0003-9): kept without it')]
+
+
+def test_assembly_join_runs_across_pages_that_only_continue_or_hold_no_paragraph():
+    a = assemble(_records({1: '<h2>C</h2><p class="open">one</p>', 2: '<p class="cont open">two</p>',
+                           3: '<figure><figcaption>cap</figcaption></figure>', 4: '<p class="cont">three</p>',
+                           5: '<p>four</p>'}), True, {})
+    assert _html(a.chapters[0]) == ('<h2 id="sec-1">C</h2>\n<p>one two three</p>\n'
+                                    '<figure><figcaption>cap</figcaption></figure>\n<p>four</p>')
+    # A heading on a page without a paragraph ends the open one
+    a = assemble(_records({1: '<h2>C</h2><p class="open">one</p>', 2: '<h3>D</h3>',
+                           3: '<p class="cont">two</p>'}), True, {})
+    assert '<p>one</p>' in _html(a.chapters[0]) and '<p>two</p>' in _html(a.chapters[0])
+
+
+def test_assembly_keeps_only_web_and_mail_links_and_plain_code():
+    a = assemble(_records({1: '<h1>A</h1><p>See <a href="https://example.com/x">site</a>, '
+                              '<a href="www.example.com">www.example.com</a>, <a href="#ch2">chapter <em>2</em></a>, '
+                              '<a href="mailto:a@example.com">mail</a>.</p>'
+                              '<pre><code>x = <strong>1</strong>\n    <em>y</em>()</code></pre>'}), False, {})
+    html = _html(a.chapters[0])
+    assert ('<p>See <a href="https://example.com/x">site</a>, www.example.com, chapter <em>2</em>, '
+            '<a href="mailto:a@example.com">mail</a>.</p>') in html
+    assert '<pre><code>x = 1\n    y()</code></pre>' in html
+
+
+def test_assembly_footnotes_nested_label_continued_and_unlinked():
+    pages = {1: '<h1>A</h1><p>x<sup>1</sup></p><aside class="footnote"><p><sup>1</sup> first part</p></aside>',
+             2: '<p>y</p><aside class="footnote"><p>second part.</p></aside>'
+                '<aside class="footnote"><sup>7</sup> no marker here</aside>'}
+    html = _html(assemble(_records(pages), False, {}).chapters[0])
+    # The nested label is linked and renumbered; the label-less note continues it
+    assert '<sup><a epub:type="noteref" href="#fn-1" id="fnref-1">1</a></sup>' in html
+    assert html.endswith('<aside class="footnote" id="fn-1" epub:type="footnote"><p><sup>1</sup> first part</p> '
+                         '<p>second part.</p></aside>')
+    # A note no marker links to stays visible where it is, not a footnote
+    assert '<p>y</p>\n<aside class="footnote"><sup>7</sup> no marker here</aside>' in html
+    assert html.count('epub:type="footnote"') == 1
 
 
 # ---------------------------------------------------------------- settings

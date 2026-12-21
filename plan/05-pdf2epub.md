@@ -67,22 +67,26 @@ invisible, render mode 3, or in GlyphLessFont, over a page-sized image), `image`
   `pages/NNNN.png`. (PyMuPDF, not poppler: one dependency less.)
 - Figures: Docling's picture items → `figures.json`
   `[{"id": "fig-0045-1", "page": 45, "bbox": [x0, y0, x1, y1], "file": "images/fig-0045-1.png", "source": "raster|render"}]`.
-  A figure that is one embedded raster image is extracted as is (original bytes and
-  resolution); anything else (vector drawing, composite) is rendered from its bbox at
-  `figure_dpi` (default 300). Ornaments are figures too; the rebuild decides whether to use
-  them.
+  A figure that is one embedded raster image covering the whole box (≥ 97 %), gray or RGB
+  without a soft mask, is extracted as is (original bytes and resolution); anything else
+  (vector drawing, composite, CMYK, transparency) is rendered from its bbox, clipped to the
+  page, at `figure_dpi` (default 300); a box with nothing left on the page is skipped with a
+  `warning` (shown in the report). Ornaments are figures too; the rebuild decides whether to
+  use them.
 
 ### 3.3 structure → `structure.json`
 
 Source in this order:
 
-1. the PDF outline (no model call);
-2. contents pages: `toc_pages` given, else found: pages in the first 30 whose text layer or
+1. contents pages given (`toc_pages`): they win over the outline;
+2. the PDF outline (no model call);
+3. contents pages found: pages in the first 30 whose text layer or
    OCR (Docling) has a "Contents" heading and lines ending in page numbers; if none, the first
    30 page images at low resolution go to the rebuild model, asking which pages are the
-   contents. Their images (+ their text as a hint "may be wrong") → rebuild model → JSON;
+   contents (no usable reply after its tries: the step stops with an error, nothing is
+   stored). Their images (+ their text as a hint "may be wrong") → rebuild model → JSON;
    check model against the images → issues; one fix (prompts: `scripts/verify/pdf_book_structure.py`);
-3. neither: `source: "inferred"`: no entries; pages get no structure and the rebuild decides
+4. none: `source: "inferred"`: no entries; pages get no structure and the rebuild decides
    levels (h1 chapter, h2 section, h3 subsection); the report says so.
 
 Printed-to-PDF page offset: the most common difference between an entry's printed page and the
@@ -117,7 +121,7 @@ call is retried once with the problems):
 
 | tags | attributes |
 |---|---|
-| `p h1 h2 h3 h4 pre code blockquote ul ol li table tr th td figure img figcaption em strong sup sub a aside` | `alt`, `src` (a figure id) on `img`; `href` on `a`; `colspan`, `rowspan` on `th`/`td`; `class` only: `smallcaps` on `h1`–`h4`, `footnote` on `aside`, `cont` / `open` on `p` |
+| `p h1 h2 h3 h4 pre code blockquote ul ol li table tr th td figure img figcaption em strong sup sub a aside` | `alt`, `src` (a figure id) on `img`; `href` on `a`; `start` (a positive integer), `type` (`1 a A i I`) on `ol`; `colspan`, `rowspan` on `th`/`td`; `class` only: `smallcaps` on `h1`–`h4`, `footnote` on `aside`, `cont` / `open` on `p` |
 
 Rules given to the model (the spike prompt, plus):
 - headings: level and text from the structure; a heading printed in capitals takes the
@@ -128,7 +132,8 @@ Rules given to the model (the spike prompt, plus):
   `<aside class="footnote"><sup>N</sup> text</aside>` where it is printed;
 - figures: `<figure><img src="fig-…" alt="short description"/><figcaption>…</figcaption></figure>`;
   no text from inside a chart;
-- code exactly, print-wrapped lines joined; tables one `<tr>` per row.
+- code exactly as plain text (no tags inside), print-wrapped lines joined; tables one `<tr>`
+  per row; a numbered list continuing from the previous page keeps its numbering (`start`).
 
 The **check** call (model of another vendor): the page image, the same hints, the rebuilt XHTML
 and the **word-difference list** (words a reading has that the rebuild lacks, and the reverse;
@@ -150,20 +155,35 @@ or the fix call itself failed); `failed` (no usable rebuild after the call budge
 `approved` are set by a person (PR 2/3). A page is redone when its file is missing, its status is
 `failed`, it is named in `--redo`, or its `inputs` digest no longer matches (structure or
 settings changed), except `edited`/`approved` pages, which are never overwritten without
-`--redo` naming them.
+`--redo` naming them. A redone page that fails while its file had XHTML keeps that XHTML
+(and its `rebuilt` and `inputs`, so a stale page is tried again by the next run): `edited` /
+`approved` keep their status, any other page becomes `disputed`; an issue `redo_failed` is
+added and the failed calls are appended.
 
-Blank pages (no text, no figure) are skipped without a call (`status: "ok"`, empty xhtml).
+Blank pages (no text, no figure, and a page image without ink: fewer than 1/10 000 of its
+pixels away from its background) are skipped without a call (`status: "ok"`, empty xhtml); a
+page the readings missed but whose image shows something goes to the rebuild.
 
 ### 3.5 generate → EPUB
 
 Assemble (no model call):
 - pages in order; a `p.open` followed by the next page's `p.cont` become one paragraph (a
-  hyphen at the join is dropped when the next word starts lower case);
+  hyphen at the join is dropped when the next word starts lower case), also across a page
+  whose only paragraph is such a join and open again, or that holds no paragraph (a figure,
+  a table, a note); a heading or a failed/missing page ends it;
 - chapters: a new XHTML file at each structure entry of level ≤ 2 (a part gets its own short
   file); pages before the first entry form a front-matter file; with `source: "inferred"`, at
   each `h1`;
-- footnotes: collected per chapter, moved to its end as `<aside epub:type="footnote" id="fn-N">`,
-  markers become `<a epub:type="noteref" href="#fn-N">`, numbered per chapter;
+- footnotes: a note's label is its first `<sup>` (at any depth); notes a marker links to are
+  collected per chapter, moved to its end as `<aside epub:type="footnote" id="fn-N">`,
+  markers become `<a epub:type="noteref" href="#fn-N">`, numbered per chapter; a note no
+  marker links to is no footnote (reading systems hide those): without a label it is appended
+  to the note before it (a note continued from the previous page), else it stays in place as
+  a visible `aside`;
+- links: `href` kept only for an http(s) or mailto URL; any other `<a>` (`www.…`, `#…`) is
+  unwrapped, its text kept;
+- code: every `<pre>` becomes one text-only `<code>` (the exporter keeps a listing with markup
+  in English);
 - figures: `src="fig-…"` → the image file; an unknown id: the figure is kept without the image
   and the page is reported;
 - `cont`/`open` classes are removed; `smallcaps` and `footnote` stay (CSS).
@@ -224,7 +244,9 @@ translate.py pdf2epub PDF [-o OUT.epub] [--work DIR] [--from probe|extract|struc
 
 Default: every step, then `OUT.epub` (default: beside the work directory, `<name>.epub`) and
 `report.html`; `--init` then runs `init` on the EPUB. Steps whose output exists and is current
-are skipped. `--from` reruns from that step (pages: only the pages that need it, section 3.4).
+are skipped. `--from` reruns from that step (pages: only the pages that need it, section 3.4;
+`generate`: no page is converted but those named in `--redo`, the EPUB is assembled from the
+page files as they are).
 Progress on stderr (pages done / disputed / failed, tokens).
 
 ## 7. Project integration (PR 2)

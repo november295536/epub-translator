@@ -67,6 +67,8 @@ def write_report(work: WorkDir, pages: list[int], records: dict, structure: dict
         if rec and rec.get('error'):
             detail.append(_esc(rec['error']))
         page_problems = ''.join(f'<li>{_esc(m)}</li>' for pp, m in problems if pp == p)
+        page_problems += ''.join(f'<li>figure {_esc(f["id"])}: {_esc(f["warning"])}</li>'
+                                 for f in figures if f.get('page') == p and f.get('warning'))
         row_class = 'row-ok' if status == 'ok' and not page_problems else 'row-problem'
         thumb = f'pages/{p:04d}.png'
         rows.append(

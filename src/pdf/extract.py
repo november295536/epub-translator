@@ -4,8 +4,10 @@
 Docling (imported lazily: only this step needs it, and the test suite runs
 without it) reads the whole PDF; OCR with `ocrmac` on macOS, else Docling's
 default engine. Page images for the models come from PyMuPDF (gray PNG).
-Figures are Docling's picture items: one embedded raster image is taken as
-is, anything else is rendered from its box."""
+Figures are Docling's picture items: one embedded gray or RGB raster image
+without a soft mask that covers the whole box is taken as is, anything else
+is rendered from its box (clipped to the page; a box with nothing left is
+skipped with a warning in its record)."""
 
 from __future__ import annotations
 
@@ -17,7 +19,8 @@ from src.pdf.workdir import WorkDir, write_bytes
 
 logger = logging.getLogger(__name__)
 
-EXTRACT_VERSION = 1
+# Raised when the figure rules change, so figures are extracted again
+EXTRACT_VERSION = 2
 
 
 class ExtractError(Exception):
@@ -84,6 +87,18 @@ def figures_from_docling(docling: dict) -> list[dict]:
     return figures
 
 
+# A raster is the figure when it covers at least this share of the box (a
+# bitmap plot with vector axes and labels around it is rendered whole)
+RASTER_COVER = 0.97
+
+
+def _cover(image, box) -> float:
+    """The share of `box` that `image` covers."""
+    x0, y0, x1, y1 = max(image[0], box[0]), max(image[1], box[1]), min(image[2], box[2]), min(image[3], box[3])
+    area = (box[2] - box[0]) * (box[3] - box[1])
+    return max(0.0, x1 - x0) * max(0.0, y1 - y0) / area if area > 0 else 0.0
+
+
 def _overlap(a, b) -> float:
     """Intersection over union of two boxes."""
     x0, y0, x1, y1 = max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3])
@@ -93,30 +108,37 @@ def _overlap(a, b) -> float:
 
 
 def save_figure(doc, figure: dict, work: WorkDir, figure_dpi: int) -> None:
-    """Write the figure's image file; sets `file` and `source`."""
+    """Write the figure's image file; sets `file` and `source` (both None
+    and `warning` set when the box has nothing on the page)."""
     import pymupdf
     page = doc[figure['page'] - 1]
     box = figure['bbox']
+    clip = pymupdf.Rect(box) & page.rect
+    if clip.is_empty or clip.width < 1 or clip.height < 1:
+        logger.warning('figure %s: its box is not on the page: skipped', figure['id'])
+        figure.update(file=None, source=None, warning='box not on the page: skipped')
+        return
     raster = [info for info in page.get_image_info(xrefs=True)
-              if info.get('xref') and _overlap(box, info['bbox']) >= 0.8]
+              if info.get('xref') and _cover(info['bbox'], box) >= RASTER_COVER
+              and _overlap(box, info['bbox']) >= 0.8]
     data, ext = None, 'png'
     if len(raster) == 1:
         try:
             img = doc.extract_image(raster[0]['xref'])
-            if img and img.get('ext') in ('png', 'jpeg', 'jpg'):
-                data, ext = img['image'], ('jpg' if img['ext'] in ('jpeg', 'jpg') else 'png')
-            else:
-                pix = pymupdf.Pixmap(doc, raster[0]['xref'])
-                if pix.n - pix.alpha >= 4:  # CMYK and the like
-                    pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
-                data = pix.tobytes('png')
+            # CMYK (inverted when taken as is) or a soft mask (a black
+            # background): rendered instead
+            if img and img.get('colorspace') in (1, 3) and not img.get('smask'):
+                if img.get('ext') in ('png', 'jpeg', 'jpg'):
+                    data, ext = img['image'], ('jpg' if img['ext'] in ('jpeg', 'jpg') else 'png')
+                else:
+                    data = pymupdf.Pixmap(doc, raster[0]['xref']).tobytes('png')
         except Exception as e:  # noqa: BLE001 - a figure falls back to a render
             logger.warning('figure %s: embedded image unreadable (%s), rendered instead', figure['id'], e)
             data = None
     source = 'raster'
     if data is None:
         source = 'render'
-        data = render_png(page, figure_dpi, gray=False, clip=pymupdf.Rect(box))
+        data = render_png(page, figure_dpi, gray=False, clip=clip)
         ext = 'png'
     name = f'images/{figure["id"]}.{ext}'
     write_bytes(work.file(name), data)

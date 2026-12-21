@@ -42,7 +42,7 @@ Hints (use them, but the image decides):
 {hints}
 Reply with the XHTML fragment only: no code fences, no comments, no <html>/<body>.
 Tags allowed: """ + TAG_LIST + """.
-Attributes allowed: alt and src on img (src: a figure id of the FIGURES list), href on a, colspan and rowspan on th/td, and class only as follows: class="smallcaps" on h1-h4, class="footnote" on aside, class="cont" or class="open" (or class="cont open") on p. Nothing else.
+Attributes allowed: alt and src on img (src: a figure id of the FIGURES list), href on a, start and type on ol, colspan and rowspan on th/td, and class only as follows: class="smallcaps" on h1-h4, class="footnote" on aside, class="cont" or class="open" (or class="cont open") on p. Nothing else.
 Rules:
 - Leave out the running header, the page number and any page footer.
 - Keep the printed words exactly: do not add, drop, reword, translate, correct or complete text (keep the author's misspellings). A paragraph cut off at the page end stays cut off.
@@ -52,7 +52,8 @@ Rules:
 - A first paragraph that continues a paragraph of the previous page (judge with the previous page's image: its last line does not end the paragraph) gets class="cont"; a last paragraph that continues on the next page gets class="open".
 - Footnotes: the marker in the text as <sup>N</sup>; the note itself as <aside class="footnote"><sup>N</sup> text of the note</aside> where it is printed.
 - A chart, photo or drawing: <figure><img src="FIGURE ID" alt="short description"/><figcaption>its caption</figcaption></figure> with the id from the FIGURES list (no src when none fits); do not write out the text inside a chart or drawing. A decorative ornament may be left out.
-- Code: one <pre><code> per code block, one printed line per line, characters and indentation exactly as printed. The print layout wrapped long lines: a continuation (indented under the line it continues) is joined back onto that line (no hyphen added at the break; a hyphen the layout inserted is dropped). Program output printed in the code stays on its own lines.
+- Code: one <pre><code> per code block, plain text only (no tags inside it), one printed line per line, characters and indentation exactly as printed. The print layout wrapped long lines: a continuation (indented under the line it continues) is joined back onto that line (no hyphen added at the break; a hyphen the layout inserted is dropped). Program output printed in the code stays on its own lines.
+- A numbered list that continues the numbering of the previous page keeps it: <ol start="N"> (type="a", "A", "i" or "I" for letters or roman numerals).
 - A table: one <tr> per printed row, one cell per column, header cells as <th>; colspan/rowspan for cells that span.
 - Nothing to keep on the page (blank, or only a header and page number): reply with nothing.
 """
@@ -111,10 +112,35 @@ class PageInput:
     prev_png: str | None = None
     next_png: str | None = None
     png_sha256: str = ''
+    image_blank: bool = False      # the page image shows (next to) nothing
 
     @property
     def blank(self) -> bool:
-        return not self.layer.strip() and not self.docling.strip() and not self.figures
+        """Skipped without a call: nothing read and nothing visible. A page
+        the readings missed (a stylised title, a scan Docling could not read,
+        a vector drawing) still goes to the rebuild."""
+        return self.image_blank and not self.layer.strip() and not self.docling.strip() and not self.figures
+
+
+# A page image is blank when fewer than this share of its pixels differ from
+# its most common gray by more than INK_DELTA (a page number alone at 200 dpi
+# is a few hundred pixels: about 1e-4 of the page)
+BLANK_INK_SHARE = 1e-4
+INK_DELTA = 48
+
+
+def image_blank(png_path: str) -> bool:
+    """Whether the page image is near-uniform (no ink to speak of)."""
+    import pymupdf
+    pix = pymupdf.Pixmap(png_path)
+    if pix.alpha:
+        pix = pymupdf.Pixmap(pix, 0)
+    if pix.n != 1:
+        pix = pymupdf.Pixmap(pymupdf.csGRAY, pix)
+    _share, top = pix.color_topusage()
+    background = top[0]
+    ink = bytes(1 if abs(v - background) > INK_DELTA else 0 for v in range(256))
+    return pix.samples.translate(ink).count(1) <= BLANK_INK_SHARE * pix.width * pix.height
 
 
 def _position(bbox, width: float, height: float) -> str:
@@ -146,7 +172,7 @@ def page_input(work: WorkDir, doc, docling: dict | None, probe: dict, structure:
         png=work.page_png(page),
         prev_png=work.page_png(page - 1) if page > 1 else None,
         next_png=work.page_png(page + 1) if page < doc.page_count else None,
-        png_sha256=png_sha)
+        png_sha256=png_sha, image_blank=image_blank(work.page_png(page)))
 
 
 def inputs_digest(pi: PageInput, settings: dict) -> str:
@@ -271,6 +297,24 @@ def convert_page(pi: PageInput, settings: dict, caller: Caller, digest: str) -> 
     return record
 
 
+def keep_previous(previous: dict | None, failed: dict) -> dict:
+    """A redo that failed does not throw away a page's XHTML: when the
+    previous file had some, it is kept (with its `rebuilt` and `inputs`, so
+    a stale page is tried again by the next run), an `edited`/`approved`
+    page keeps its status and any other becomes `disputed`; the failure is
+    added to its issues and the failed calls to its calls."""
+    if not previous or not (previous.get('xhtml') or '').strip():
+        return failed
+    kept = dict(previous)
+    if kept.get('status') not in KEPT_STATUSES:
+        kept['status'] = 'disputed'
+    kept['issues'] = list(previous.get('issues') or []) + [
+        {'kind': 'redo_failed', 'found': '', 'expected': '',
+         'where': failed.get('error') or 'redo failed: previous XHTML kept'}]
+    kept['calls'] = list(previous.get('calls') or []) + list(failed.get('calls') or [])
+    return kept
+
+
 @dataclass
 class PagesResult:
     done: int = 0
@@ -300,6 +344,8 @@ def run_pages(work: WorkDir, todo: list[tuple[PageInput, str]], settings: dict, 
             record = {'version': PAGE_VERSION, 'page': pi.page, 'status': 'failed', 'xhtml': '', 'rebuilt': '',
                       'issues': [], 'fixed': False, 'diff': None, 'inputs': digest, 'calls': [],
                       'error': f'{type(e).__name__}'}
+        if record['status'] == 'failed':
+            record = keep_previous(work.read_page(pi.page), record)
         work.write_page(pi.page, record)
         with lock:
             result.done += 1

@@ -93,6 +93,19 @@ def test_pdf_to_epub_that_the_pipeline_reads(tmp_path, book, stub_docling):
     assert json.load(open(os.path.join(work, 'settings.json')))['check_effort'] == 'medium'
 
 
+def test_from_generate_assembles_the_page_files_without_calls(tmp_path, book):
+    work = str(tmp_path / 'work')
+    pipeline.run(book, work, backend=FakeBackend(responder=pf.responder()))
+    # A changed page setting would make every page stale: --from generate converts none
+    fake = FakeBackend([])
+    result = pipeline.run(book, work, backend=fake, from_step='generate', overrides={'check_effort': 'medium'})
+    assert fake.requests == [] and result.pages == {'ok': 5} and os.path.exists(result.epub)
+    # but the pages named in --redo
+    fake = FakeBackend(responder=pf.responder())
+    pipeline.run(book, work, backend=fake, from_step='generate', redo={4})
+    assert {pf.page_of(r) for r in fake.requests} == {4}
+
+
 def test_another_pdf_in_the_work_directory_is_refused(tmp_path, book):
     work = str(tmp_path / 'work')
     pipeline.run(book, work, backend=FakeBackend(responder=pf.responder()))

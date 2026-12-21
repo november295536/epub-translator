@@ -2,8 +2,9 @@
 before any page (plan/05-pdf2epub.md section 3.3; prototype:
 scripts/verify/pdf_book_structure.py).
 
-Source: the PDF outline (no call); else the contents pages (given, found in
-the text, or found by the rebuild model from the first pages' images) →
+Source: contents pages the user gave; else the PDF outline (no call); else
+the contents pages found in the text, or by the rebuild model from the first
+pages' images (a request that gives no usable reply stops the step) →
 rebuild model → JSON, checked by the check model, fixed once; else
 `inferred` (no entries: each page decides its heading levels)."""
 
@@ -150,8 +151,10 @@ def _normalise(raw: list[dict]) -> list[dict]:
 
 
 def build(doc, texts: list[str], work, settings: dict, caller: Caller, progress=None) -> dict:
-    """The structure of the book (the dict written to structure.json)."""
-    entries = outline_entries(doc)
+    """The structure of the book (the dict written to structure.json).
+    Contents pages the user gave win over the outline. Raises
+    StructureError."""
+    entries = [] if settings.get('toc_pages') else outline_entries(doc)
     if entries:
         return {'version': STRUCTURE_VERSION, 'source': 'outline', 'toc_pages': None, 'offset': None,
                 'entries': entries, 'check': None, 'calls': []}
@@ -223,7 +226,10 @@ def _find_with_model(doc, settings: dict, caller: Caller, log: list) -> list[int
     reply = caller.call(kind='structure', segment=None, model=settings['rebuild_model'],
                         effort=settings['rebuild_effort'], messages=[Message('user', FIND.format(count=count))],
                         images=images, log=log, parse=parse)
-    if reply is None or not reply.value:
+    if reply is None:
+        # not "no contents": nothing is decided (or cached) without a reply
+        raise StructureError('finding the contents pages gave no usable reply (see events.jsonl)')
+    if not reply.value:
         return None
     return [reply.value[0], reply.value[-1]]
 

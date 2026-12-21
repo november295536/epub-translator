@@ -15,7 +15,10 @@ TAG_LIST = ' '.join(['p', 'h1', 'h2', 'h3', 'h4', 'pre', 'code', 'blockquote', '
                      'th', 'td', 'figure', 'img', 'figcaption', 'em', 'strong', 'sup', 'sub', 'a', 'aside'])
 
 # Attributes allowed per tag (class is handled by CLASSES)
-ATTRIBUTES = {'img': {'alt', 'src'}, 'a': {'href'}, 'th': {'colspan', 'rowspan'}, 'td': {'colspan', 'rowspan'}}
+ATTRIBUTES = {'img': {'alt', 'src'}, 'a': {'href'}, 'th': {'colspan', 'rowspan'}, 'td': {'colspan', 'rowspan'},
+              'ol': {'start', 'type'}}
+# Values of the ol attributes (a list continuing from the previous page)
+OL_VALUES = {'start': re.compile(r'[1-9]\d{0,5}'), 'type': re.compile(r'[1aAiI]')}
 # The class values allowed per tag
 CLASSES = {'h1': {'smallcaps'}, 'h2': {'smallcaps'}, 'h3': {'smallcaps'}, 'h4': {'smallcaps'},
            'aside': {'footnote'}, 'p': {'cont', 'open'}}
@@ -75,6 +78,8 @@ def shape_problems(xhtml: str) -> list[str]:
                 bad_attrs.add(f'{tag}@{name}')
             elif tag == 'img' and name == 'src' and not FIGURE_ID.fullmatch(value):
                 bad_src.add(value)
+            elif tag == 'ol' and not OL_VALUES[name].fullmatch(value):
+                bad_attrs.add(f'ol@{name}="{value}"')
     if bad_tags:
         problems.append('tags not allowed: ' + ', '.join(sorted(bad_tags)))
     if bad_attrs:

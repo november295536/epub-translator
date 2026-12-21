@@ -110,6 +110,8 @@ class Caller:
                 with self._lock:
                     if self.stop_error is None:
                         self.stop_error = e
+                # the other workers' calls and rate-limit waits end now
+                self.cancel.set()
                 raise RunStopped(e) from e
             except CancelledError as e:
                 self._record(kind, segment, model, effort, started, log, entry, request, error=e)

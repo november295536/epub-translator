@@ -15,10 +15,16 @@ Newest first. Each pull request that changes `src/`, `translate.py` or
   layer and Docling as labelled hints), checks it with a model of another
   vendor (with a word-difference list) and fixes it once; the shape of the
   XHTML is the one deterministic gate. Pages are resumable files with an
-  inputs digest; failed or stale pages are redone, `--redo` forces pages.
+  inputs digest; failed or stale pages are redone, `--redo` forces pages (a
+  failed redo keeps the page's previous XHTML); `--from generate` assembles
+  the page files without converting pages. A page is skipped as blank only
+  when its image shows nothing; contents pages given with `--toc-pages` win
+  over the outline. Figures are taken as embedded only when one gray/RGB
+  bitmap without transparency is the whole figure, else rendered.
   Assembly joins paragraphs across pages, splits chapters at part/chapter
-  headings, moves footnotes to the chapter end (EPUB noteref/footnote) and
-  resolves figures; the EPUB 3 has `nav.xhtml` and `toc.ncx` and passes
+  headings, moves footnotes a marker links to to the chapter end (EPUB
+  noteref/footnote; other notes stay visible), keeps only http(s)/mailto
+  links, makes code listings plain text, and resolves figures; the EPUB 3 has `nav.xhtml` and `toc.ncx` and passes
   EPUBCheck. `report.html` shows every page. `--init` creates the
   translation project. Work directory `pdf-work/<name>/` (ignored by git).
 - Event record: source `pdf`, call kinds `structure`, `structure_check`,
