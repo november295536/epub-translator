@@ -101,6 +101,21 @@ python3 translate.py stats                          # 事件紀錄的統計（--
 - `glossary import/export <json>` 匯入、匯出術語表。
 - 各指令的完整選項：`python3 translate.py <指令> --help`。
 
+### PDF 轉 EPUB
+
+PDF（文字型、帶 OCR 層的掃描或純圖片）先轉成 EPUB，再照一般流程翻譯（設計：`plan/05-pdf2epub.md`）。需要額外的套件（Docling 連同 torch 約 1 GB）與 `copilot-sdk` 後端（模型要讀頁面圖片）：
+
+```bash
+pip install -r requirements-pdf.txt
+python3 translate.py pdf2epub book.pdf --init        # 轉成 pdf-work/book.epub，再建立專案
+python3 translate.py pdf2epub book.pdf --pages 40-45 # 只轉幾頁試看
+python3 translate.py pdf2epub book.pdf --toc-pages 7-10 --redo 12,45-47
+```
+
+- 每一頁：重建模型（預設 `claude-opus-5.5` high）看頁面圖片（前後頁當上下文）與文字層、Docling 的讀取結果，寫成 XHTML；另一家的核對模型（預設 `gpt-6.2-sol` high）對照圖片與字詞差異清單列出問題；有問題時修正一次。書的標題結構先決定一次（PDF 書籤，否則目錄頁）。
+- 中間結果都在工作目錄 `pdf-work/<檔名>/`（含書的內容，只留在本機）：中斷後再執行同一個指令會接續，已完成且輸入沒變的頁面不重做。設定存在 `settings.json`，旗標會改寫它（`--pages all`、`--toc-pages auto` 改回預設）。
+- `report.html`：每頁的圖片、重建結果、狀態（`ok`、`disputed`、`failed`）與核對的問題，可只看有問題的頁面；用 `--redo` 重做指定頁面。
+
 ## 翻譯流程重點
 
 - **分段**：章節切成區塊（段落、標題、清單、表格、程式碼等），區塊不會被拆開；一段約 300–500 個英文單字（單一區塊較大時例外），表格與程式碼各自一段。新專案的標題與其後第一個文字區塊一定合為一段（可能因此超過 500 字；後面接程式碼、表格或章末時標題才單獨成段），沒有註解行的程式碼原樣保留、不送模型；較早建立的專案沿用舊規則：標題自成一段。
