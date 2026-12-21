@@ -25,6 +25,8 @@ venv/
 # Translation project data (user-specific, generated at runtime)
 projects/
 uploads/
+# PDF conversion work directories (translate.py pdf2epub): book text
+pdf-work/
 
 # Git worktrees
 .worktree/

@@ -63,7 +63,7 @@ logger = logging.getLogger('src.cli')
 
 # Parameters whose value is book text or a glossary entry: the process log
 # gets their length only
-_TEXT_PARAMS = frozenset({'text', 'term', 'translation', 'note', 'gender'})
+_TEXT_PARAMS = frozenset({'text', 'term', 'translation', 'note', 'gender', 'title', 'author'})
 
 
 def _command_line(ctx) -> str:
@@ -606,6 +606,89 @@ def _start_parallel(pm, gm, pending, all_segments, progress, num_workers, log_di
         run.stopped(stop_errors[0])
         _stop_run(stop_errors[0])
     return failed
+
+
+_PDF_STEPS = ('probe', 'extract', 'structure', 'pages', 'generate')
+
+
+@cli.command()
+@click.argument('pdf_file', type=click.Path(exists=True, dir_okay=False))
+@click.option('--output', '-o', 'out', default=None, type=click.Path(dir_okay=False),
+              help='EPUB to write (default: beside the work directory, <name>.epub)')
+@click.option('--work', 'work_dir', default=None, type=click.Path(file_okay=False),
+              help='Work directory (default: pdf-work/<sanitised file name>/)')
+@click.option('--from', 'from_step', default=None, type=click.Choice(_PDF_STEPS),
+              help='Run again from this step (pages: only the pages that need it)')
+@click.option('--redo', default=None, help='Pages to convert again, e.g. 12,45-47 (also edited/approved ones)')
+@click.option('--pages', default=None, help='Page range A-B (a test run) or "all"; stored')
+@click.option('--rebuild-model', default=None, help='Model that rebuilds pages (copilot-sdk, takes images)')
+@click.option('--rebuild-effort', default=None, help='Its reasoning effort')
+@click.option('--check-model', default=None, help='Model that checks pages (another vendor)')
+@click.option('--check-effort', default=None, help='Its reasoning effort')
+@click.option('--workers', '-w', type=click.IntRange(1, 20), default=None, help='Pages at a time (default 6)')
+@click.option('--timeout', type=click.IntRange(30, 3600), default=None, help='Seconds per call (default 900)')
+@click.option('--dpi', type=click.IntRange(50, 600), default=None, help='Page image resolution (default 200)')
+@click.option('--figure-dpi', type=click.IntRange(50, 600), default=None, help='Rendered figures (default 300)')
+@click.option('--toc-pages', default=None, help='Contents pages A-B (PDF pages) or "auto"')
+@click.option('--title', default=None, help='Book title (default: PDF metadata, else the first heading)')
+@click.option('--author', default=None, help='Author (default: PDF metadata)')
+@click.option('--diff-list/--no-diff-list', default=None, help='Give the check the word-difference list (default on)')
+@click.option('--init', 'then_init', is_flag=True, default=False, help='Then create a translation project (init)')
+@click.pass_context
+def pdf2epub(ctx, pdf_file, out, work_dir, from_step, redo, pages, rebuild_model, rebuild_effort, check_model,
+             check_effort, workers, timeout, dpi, figure_dpi, toc_pages, title, author, diff_list, then_init):
+    """Convert a PDF into an EPUB (models of copilot-sdk read the page images).
+
+    Every step writes into the work directory and is skipped when its output
+    is current, so a stopped run resumes. Settings are stored there
+    (settings.json) and reused; a flag changes them.
+    """
+    from src.pdf import pipeline
+    from src.pdf.calls import RunStopped
+    from src.pdf.settings import SettingError, parse_pages, parse_range
+
+    base = _sanitize_name(os.path.splitext(os.path.basename(pdf_file))[0])
+    work_dir = work_dir or os.path.join('pdf-work', base)
+    try:
+        overrides = {
+            'rebuild_model': rebuild_model, 'rebuild_effort': rebuild_effort, 'check_model': check_model,
+            'check_effort': check_effort, 'workers': workers, 'timeout': timeout, 'dpi': dpi,
+            'figure_dpi': figure_dpi, 'toc_pages': parse_range(toc_pages), 'pages': parse_range(pages),
+            'title': title, 'author': author, 'diff_list': diff_list,
+        }
+        redo_pages = parse_pages(redo) if redo else set()
+    except SettingError as e:
+        raise click.UsageError(str(e))
+
+    def progress(message: str) -> None:
+        click.echo(message, err=True)
+
+    click.echo(f"工作目錄：{work_dir}", err=True)
+    try:
+        result = pipeline.run(pdf_file, work_dir, out=out, from_step=from_step, redo=redo_pages,
+                              overrides=overrides, progress=progress)
+    except SettingError as e:
+        raise click.UsageError(str(e))
+    except pipeline.ConversionError as e:
+        click.echo(f"轉換停止：{e}")
+        sys.exit(1)
+    except RunStopped as e:
+        hint = f"（{llm.CopilotSDK.auth_hint}）" if isinstance(e.error, AuthError) else ''
+        click.echo(f"轉換停止（{type(e.error).__name__}）：{e}{hint}")
+        click.echo("已完成的頁面都已保存；再執行一次同樣的指令即可接續。")
+        sys.exit(1)
+
+    pages_line = '，'.join(f'{k} {v}' for k, v in sorted(result.pages.items()))
+    click.echo(f"頁面：{pages_line}")
+    click.echo(f"書籍結構來源：{result.structure_source}")
+    if result.problems:
+        click.echo(f"組裝時的問題：{len(result.problems)} 項（見報告）")
+    if result.pages.get('failed') or result.pages.get('disputed'):
+        click.echo("有頁面失敗或有爭議：請看報告；用 --redo 重做指定頁面。")
+    click.echo(f"報告：{result.report}")
+    click.echo(f"EPUB：{result.epub}")
+    if then_init:
+        ctx.invoke(init, epub_file=result.epub)
 
 
 @cli.command()

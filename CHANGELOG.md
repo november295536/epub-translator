@@ -4,6 +4,35 @@ Newest first. Each pull request that changes `src/`, `translate.py` or
 `requirements*.txt` raises `src.__version__` and adds its entry here (see
 "Releases" in CLAUDE.md).
 
+## 2.2.0
+
+- PDF → EPUB stage (`src/pdf/`, design `plan/05-pdf2epub.md`, pull request 1
+  of 3): `translate.py pdf2epub PDF` probes the PDF, extracts it with Docling
+  (lazily imported; `requirements-pdf.txt`) and renders page images with
+  PyMuPDF, decides the book's heading structure once (outline, else contents
+  pages read by a model and checked by another), then rebuilds every page from
+  its image with one `copilot-sdk` model (neighbour pages as context, the text
+  layer and Docling as labelled hints), checks it with a model of another
+  vendor (with a word-difference list) and fixes it once; the shape of the
+  XHTML is the one deterministic gate. Pages are resumable files with an
+  inputs digest; failed or stale pages are redone, `--redo` forces pages (a
+  failed redo keeps the page's previous XHTML); `--from generate` assembles
+  the page files without converting pages. A page is skipped as blank only
+  when its image shows nothing; contents pages given with `--toc-pages` win
+  over the outline. Figures are taken as embedded only when one gray/RGB
+  bitmap without transparency is the whole figure, upright on an unrotated
+  page with no text or drawing over it, else rendered.
+  Assembly joins paragraphs across pages, splits chapters at part/chapter
+  headings, moves footnotes a marker (`<sup class="noteref">`) links to to the
+  chapter end (EPUB noteref/footnote; other notes stay visible), keeps only http(s)/mailto
+  links, makes code listings plain text, and resolves figures; the EPUB 3 has `nav.xhtml` and `toc.ncx` and passes
+  EPUBCheck. `report.html` shows every page. `--init` creates the
+  translation project. Work directory `pdf-work/<name>/` (ignored by git).
+- Event record: source `pdf`, call kinds `structure`, `structure_check`,
+  `structure_fix`, `rebuild`, `check`, `fix`, segment `p0045`.
+- `requirements-dev.txt`: PyMuPDF (the PDF tests write small PDFs);
+  `pytest.ini` ignores the DeprecationWarnings of PyMuPDF's SWIG bindings.
+
 ## 2.1.0
 
 - Image input: `LLMRequest.images` (`Image`: bytes and MIME type). Only the

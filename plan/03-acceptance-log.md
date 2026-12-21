@@ -8465,3 +8465,52 @@ behaviour from 1.0.114 was seen.
 - JPEG input (only PNG was sent for real); images near the 10 MB cap; several images in one
   request; real PDF page images (the PDF stage does not exist yet).
 - How the runtime rejects an image it cannot take (no such message was observed).
+
+## PDF → EPUB stage (2.2.0)
+
+Final code of the PR (after three review rounds), two whole books from the local test folder
+(not in git; titles not recorded): a text-layer technical book with code, tables and charts
+(256 pages, PDF outline) and a scanned book with no outline (308 pages, contents pages given
+with `--toc-pages`). Defaults: rebuild `claude-opus-5.5` high, check `gpt-6.2-sol` high,
+6 workers, 200 dpi. REAL calls.
+
+```
+translate.py pdf2epub BOOK.pdf --work pdf-work/X --pages all [--toc-pages A-B] --init
+epubcheck X.epub
+translate.py start -p projects/X -b copilot-sdk -w 10    (then --retry-failed once where needed)
+translate.py validate projects/X ; translate.py export -p projects/X
+```
+
+| | text book | scanned book |
+|---|---|---|
+| pages | 256: 256 ok (8 blank) | 308: 307 ok, 1 disputed (4 blank) |
+| pages changed by the fix call | 80 | 118 |
+| structure | outline | contents pages, 117 headings, offset +16 |
+| page step (run_end seconds) | 911 | 1913 |
+| tokens in / out (all pdf calls) | 7.74M / 0.38M | 11.32M / 0.62M |
+| calls | 580 | 740 |
+| EPUBCheck | 0 errors, 0 warnings | 0 errors, 0 warnings |
+| project after `--init` | 21 chapters, 465 segments (86 code passthrough) | 31 chapters, 466 segments |
+| translation | 465/465, 0 failed | 465/466 first run (one `tag_count` failure), 466/466 after `--retry-failed` |
+| validate | 379 pass, 0 structural failures | 465 pass, 0 structural failures |
+| export (bilingual-horizontal) | 379 translated, 0 kept in English | 466 translated, 0 kept in English |
+
+- The one disputed page: the check found a text difference, the fix reply failed the tag gate,
+  so the rebuild was kept and the page is listed in `report.html` (the designed path).
+- 6 of the text book's 15 extracted figures are not in the EPUB: each is a chapter title box
+  printed as an image; the rebuild wrote it as the chapter's `h2` (the title text stays readable
+  and translatable). Every other figure is in its chapter.
+- Seen in Chrome (converted and translated chapters): code listings with indentation and
+  comments as printed, a 3-column table with a linked note marker, a chart with its caption
+  (translated in the bilingual export), small-caps section headings, italics kept.
+- Event records (`pdf-work/X/events.jsonl`): fields `v ts run source event backend model effort
+  timeout seconds kind segment attempt tokens_in tokens_out outcome chars_in chars_out images
+  image_bytes issues mode segments workers check_model check_effort state ok`; string values only
+  from closed sets (no book text).
+- Copilot session folders: 439 before, 439 after both conversions and both translations.
+
+### Not verified
+
+- A two-column paper, a book whose notes are page footnotes (both books' notes are endnotes or
+  table notes), Ctrl-C during a conversion (the session folders of calls in flight stay, as for
+  translation: CLAUDE.md, CopilotSDK).
