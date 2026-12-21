@@ -4,6 +4,32 @@ Newest first. Each pull request that changes `src/`, `translate.py` or
 `requirements*.txt` raises `src.__version__` and adds its entry here (see
 "Releases" in CLAUDE.md).
 
+## 2.3.0
+
+- PDF book as a translation project (`src/pdf/project.py`, pull request 2 of 3
+  of `plan/05-pdf2epub.md`): `translate.py pdf2epub PDF --project [--review]`
+  creates `projects/<name>/` with `source.pdf` and the work directory
+  `conversion/`, converts the pages and (unless `--review`) generates the EPUB
+  into the project; a second run resumes. Stage in `conversion/state.json`:
+  `converting` → `review` → `generated`. New `pdf` group: `status`, `convert`,
+  `redo PAGES [--note TEXT]` (the note goes to the rebuild of those pages
+  only; logged as its length), `generate`. Operations for the web (PR 3):
+  page edit through the shape gate (`edited`), approve (`approved`), structure
+  edit (pages become stale; stage back to `converting`). Every conversion
+  change takes `project.lock` and is refused (`ConversionLockedError`) once a
+  segment other than passthrough code is no longer pending; before that,
+  generate replaces `source.epub` and `project.json` (glossary kept, event
+  record set aside).
+- One project-creation function (`src/core/create.py`, `create_project`) for
+  CLI `init`, the web `POST /api/projects` and PDF generate. The web no longer
+  leaves an empty project directory behind for an EPUB it cannot read.
+- A page whose fix (or rebuild) the shape gate refused keeps the gate's
+  problems in its page record (`fix_rejected` issue, `problems` on the call
+  entry, `gate_problems` on a failed page); the event record still has only
+  the code.
+- `start`, `status`, `validate`, `migrate` and the other project commands on
+  a PDF project whose EPUB is not generated yet say so and name the next step.
+
 ## 2.2.0
 
 - PDF → EPUB stage (`src/pdf/`, design `plan/05-pdf2epub.md`, pull request 1

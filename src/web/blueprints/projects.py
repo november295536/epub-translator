@@ -9,11 +9,9 @@ import shutil
 import uuid
 from flask import Blueprint, render_template, redirect, request, jsonify, current_app
 
-from src.core.events import retired, set_aside
-from src.core.project import (
-    ProjectLock, ProjectLockedError, ProjectManager, project_mutex, sha256_file,
-)
-from src.core.segmenter import Segmenter
+from src.core import create as project_create
+from src.core.events import retired
+from src.core.project import ProjectLock, ProjectLockedError, ProjectManager, project_mutex
 from src.epub.extractor import EPUBError, EPUBExtractor
 from src.web.tasks import TaskManager
 
@@ -137,20 +135,6 @@ def create_project():
         return jsonify({'error': 'EPUB 檔案不存在'}), 404
 
     try:
-        # Extract EPUB
-        extractor = EPUBExtractor(epub_path)
-        extractor.load()
-        metadata = extractor.get_metadata()
-        chapters = extractor.extract_chapters()
-
-        # Segment content
-        segmenter = Segmenter()
-        all_segments = []
-        for chapter in chapters:
-            segments = segmenter.segment_chapter(chapter.id, chapter.body)
-            all_segments.extend(segments)
-
-        # Create project
         projects_dir = current_app.config['PROJECTS_DIR']
         # Derive project name from original filename
         original_name = os.path.splitext(os.path.basename(epub_path))[0]
@@ -166,6 +150,7 @@ def create_project():
             if TaskManager().task_active(project_name):
                 return jsonify({'error': '專案正在翻譯中，請先停止翻譯再重新建立'}), 409
             # Under the mutex: a delete cannot remove it before the lock
+            new_dir = not os.path.isdir(project_dir)
             os.makedirs(project_dir, exist_ok=True)
             try:
                 lock = ProjectLock(project_dir)
@@ -173,34 +158,13 @@ def create_project():
             except ProjectLockedError as e:
                 return jsonify({'error': str(e)}), 409
             try:
-                final_epub_path = os.path.join(project_dir, 'source.epub')
                 # The new book takes the old one's place only once its
                 # project is saved: a failure leaves the old pair intact
-                tmp_epub_path = f'{final_epub_path}.{uuid.uuid4().hex}.tmp'
-                try:
-                    shutil.copy2(epub_path, tmp_epub_path)
-                    pm = ProjectManager(project_dir)
-                    pm.create(
-                        epub_path=final_epub_path,
-                        title=metadata.get('title', '未知書名'),
-                        author=metadata.get('author', '未知作者'),
-                        segments=all_segments,
-                        source_sha256=sha256_file(tmp_epub_path),
-                        segmentation=segmenter.rules,
-                    )
-                    os.replace(tmp_epub_path, final_epub_path)
-                except BaseException:
-                    if os.path.exists(tmp_epub_path):
-                        os.remove(tmp_epub_path)
-                    raise
-                # The old book's failure diagnostics
-                shutil.rmtree(os.path.join(project_dir, 'log', 'failed'), ignore_errors=True)
-                # The old book's event record: kept under its own name, so the
-                # new book's statistics start empty
-                try:
-                    set_aside(project_dir)
-                except OSError as e:  # the new project stands; its stats mix the old runs
-                    logger.warning("無法移開舊的事件紀錄: %s", e)
+                created = project_create.create_project(project_dir, epub_path)
+            except EPUBError:
+                if new_dir:  # a book that cannot be read leaves no directory
+                    shutil.rmtree(project_dir, ignore_errors=True)
+                raise
             finally:
                 lock.release()
 
@@ -208,14 +172,14 @@ def create_project():
         if epub_path.startswith(get_uploads_dir()):
             os.remove(epub_path)
 
-        logger.info("專案已建立: %s (%d 段)", project_name, len(all_segments))
+        logger.info("專案已建立: %s (%d 段)", project_name, len(created.segments))
         return jsonify({
             'status': 'ok',
             'name': project_name,
-            'title': pm.data.title,
-            'segments': len(all_segments),
+            'title': created.pm.data.title,
+            'segments': len(created.segments),
             # Chapters that could not be parsed and were not segmented
-            'unparsed_chapters': [chapter_id for chapter_id, _ in extractor.failed],
+            'unparsed_chapters': [chapter_id for chapter_id, _ in created.unparsed],
         })
     except EPUBError as e:
         return jsonify({'error': f'無法解析 EPUB：{e}'}), 400

@@ -95,6 +95,8 @@ FIX = ('A check of your XHTML against the page image reported these issues:\n{is
        'Look at the image again. Fix each issue the image confirms; keep your text where the image shows the report '
        'is wrong. Reply again with the complete corrected XHTML fragment only.')
 GATE_RETRY = 'Your reply has these problems:\n- {problems}\nReply again with the XHTML fragment only.'
+NOTE = ('\nA PERSON WHO REVIEWED AN EARLIER REBUILD OF THIS PAGE ASKS (follow it where the page image confirms '
+        'it; the image still decides):\n{note}\n')
 
 
 @dataclass
@@ -113,6 +115,7 @@ class PageInput:
     next_png: str | None = None
     png_sha256: str = ''
     image_blank: bool = False      # the page image shows (next to) nothing
+    note: str | None = None        # a person's note for this rebuild (redo); not in the digest
 
     @property
     def blank(self) -> bool:
@@ -230,8 +233,15 @@ def _fix_gate(text: str):
     replace has content, so the page would be lost)."""
     value, problem = _gate(text)
     if problem is None and not value[0].strip():
-        return value, 'empty'
+        return (value[0], ['the fix is empty while the rebuild was not']), 'empty'
     return value, problem
+
+
+def _note_problems(log: list, reply) -> None:
+    """A reply the gate refused: its problems go into its call entry (the
+    page record may hold detail; the event record has the code only)."""
+    if reply is not None and reply.problem and log:
+        log[-1]['problems'] = list(reply.value[1])
 
 
 def _diff_note(pi: PageInput, xhtml: str) -> tuple[str, dict]:
@@ -261,20 +271,27 @@ def convert_page(pi: PageInput, settings: dict, caller: Caller, digest: str) -> 
         images.append(Image(_read(pi.next_png), 'image/png'))
     image_line = IMAGES_MORE.format(others=', '.join(others)) if others else IMAGES_ONE
     legend, body = hints(pi)
-    messages = [Message('user', REBUILD.format(images=image_line, hints=legend) + f'\n{body}\n')]
+    note = NOTE.format(note=pi.note) if pi.note else ''
+    if pi.note:
+        record['note'] = pi.note
+    messages = [Message('user', REBUILD.format(images=image_line, hints=legend) + f'\n{body}\n{note}')]
     rebuild = dict(model=settings['rebuild_model'], effort=settings['rebuild_effort'])
 
     reply = caller.call(kind='rebuild', segment=segment, messages=messages, images=images, log=log,
                         parse=_gate, retry_unusable=False, **rebuild)
+    _note_problems(log, reply)
     if reply is not None and reply.problem:
         problems = reply.value[1]
         messages += [Message('assistant', reply.text),
                      Message('user', GATE_RETRY.format(problems='\n- '.join(problems)))]
         reply = caller.call(kind='rebuild', segment=segment, messages=messages, images=images, log=log,
                             parse=_gate, retry_unusable=False, **rebuild)
+        _note_problems(log, reply)
     if reply is None or reply.problem:
         record['status'] = 'failed'
         record['error'] = 'no rebuild passed the shape gate' if reply is not None else 'rebuild calls failed'
+        if reply is not None:
+            record['gate_problems'] = list(reply.value[1])
         return record
     rebuilt = reply.value[0]
     record['rebuilt'] = record['xhtml'] = rebuilt
@@ -298,8 +315,14 @@ def convert_page(pi: PageInput, settings: dict, caller: Caller, digest: str) -> 
                  Message('user', FIX.format(issues=json.dumps(issues, ensure_ascii=False, indent=0)))]
     fixed = caller.call(kind='fix', segment=segment, messages=messages, images=images, log=log,
                         parse=_fix_gate if rebuilt.strip() else _gate, retry_unusable=False, **rebuild)
+    _note_problems(log, fixed)
     if fixed is None or fixed.problem:
+        # why the page is disputed: the check's issues are kept, the fix's fate added
         record['status'] = 'disputed'
+        record['issues'] = issues + [
+            {'kind': 'fix_rejected', 'found': '', 'expected': '', 'where': '; '.join(fixed.value[1])}
+            if fixed is not None else
+            {'kind': 'fix_failed', 'found': '', 'expected': '', 'where': 'no usable fix reply: rebuild kept'}]
         return record
     record['xhtml'] = fixed.value[0]
     record['fixed'] = True

@@ -1,0 +1,404 @@
+"""A PDF book as a translation project (plan/05-pdf2epub.md section 7):
+conversion stage → review → generate (the shared creation of `init`) →
+translate → export; the conversion locked once translation started; the
+operations the web will use (page edit/approve, structure edit, redo with a
+note); the CLI. PDFs from tests/pdf_fixtures.py, a Docling stub,
+FakeBackend."""
+
+import json
+import os
+
+import pytest
+from click.testing import CliRunner
+
+from src.core import create as create_mod
+from src.core import proclog
+from src.core.project import ProjectLock, ProjectLockedError, ProjectManager, SegmentStatus
+from src.llm.fake import FakeBackend
+from src.pdf import calls as calls_mod
+from src.pdf import extract as extract_mod
+from src.pdf import pipeline
+from src.pdf import project as pp
+from src.web.server import create_app
+
+from tests import pdf_fixtures as pf
+from tests.conftest import echo_reply, hold_lock_in_child, use_fake_backend
+
+
+@pytest.fixture(autouse=True)
+def stub_docling(monkeypatch):
+    monkeypatch.setattr(calls_mod, 'BACKOFF_SECONDS', (0, 0, 0))
+    monkeypatch.setattr(extract_mod, 'run_docling', lambda pdf: pf.stub_docling())
+
+
+@pytest.fixture
+def book(tmp_path):
+    return pf.make_book(str(tmp_path / 'book.pdf'))
+
+
+@pytest.fixture
+def converted(tmp_path, book):
+    """A PDF project whose pages are converted (stage review)."""
+    project = str(tmp_path / 'projects' / 'book')
+    pp.create(book, project)
+    pp.convert(project, backend=FakeBackend(responder=pf.responder()))
+    return project
+
+
+def _mark_one_translated(project):
+    pm = ProjectManager(project)
+    pm.load()
+    seg = next(s for s in pm.data.segments if not s.passthrough)
+    pm.mark_translated(seg.segment_id, '<p>譯</p>')
+    pm.save()
+
+
+def _echo_translator():
+    return FakeBackend(responder=lambda request: echo_reply(request.messages[0].content))
+
+
+# --- the whole flow -----------------------------------------------------------
+
+def test_converting_review_generate_translate_export(tmp_path, book):
+    from translate import cli
+    project = str(tmp_path / 'projects' / 'book')
+    pp.create(book, project)
+    assert pp.stage(project) == 'converting'
+    assert os.path.isfile(os.path.join(project, 'source.pdf'))
+    assert not os.path.exists(os.path.join(project, 'conversion', 'source.pdf'))   # one copy only
+    assert pp.status(project)['pages'] is None
+
+    pp.convert(project, backend=FakeBackend(responder=pf.responder()))
+    info = pp.status(project)
+    assert (info['stage'], info['pages'], info['counts']) == ('review', 5, {'ok': 5})
+    assert info['tokens_in'] == 11 * 1000 and info['calls'] == 11 and not info['project']
+    assert os.path.isfile(os.path.join(project, 'conversion', 'report.html'))
+
+    result, created = pp.generate(project)
+    assert pp.stage(project) == 'generated' and result.pages == {'ok': 5}
+    raw = json.load(open(os.path.join(project, 'project.json')))
+    assert raw['schema'] == 2 and raw['epub_path'] == os.path.join(project, 'source.epub')
+    assert created.metadata['title'] == 'A Sample Book'
+    assert any(s.get('passthrough') for s in raw['segments'])   # the code without a comment
+
+    with use_fake_backend(_echo_translator()):
+        out = CliRunner().invoke(cli, ['start', '-p', project])
+    assert out.exit_code == 0, out.output
+    out = CliRunner().invoke(cli, ['export', '-p', project, '-f', 'chinese-only'])
+    assert out.exit_code == 0, out.output
+    assert os.listdir(os.path.join(project, 'output')) == ['book-chinese-only.epub']
+    assert pp.status(project)['translation_started']
+
+
+def test_generate_twice_before_translation_replaces_the_project(converted):
+    pp.generate(converted)
+    glossary = os.path.join(converted, 'glossary.json')
+    with open(glossary, 'w') as f:
+        f.write('{"terms": []}')
+    events = os.path.join(converted, 'log', 'events.jsonl')
+    os.makedirs(os.path.dirname(events), exist_ok=True)
+    with open(events, 'w') as f:
+        f.write('{}\n')
+    # passthrough code is created translated: that is not translation
+    pp.edit_page(converted, 1, '<h1>A Sample Book</h1>')
+    assert pp.stage(converted) == 'review'
+    pp.generate(converted)
+    assert pp.stage(converted) == 'generated'
+    pm = ProjectManager(converted)
+    pm.load()
+    assert pm.data.segments[0].html.startswith('<h1')
+    assert os.path.exists(glossary)                       # kept
+    assert not os.path.exists(events)                     # set aside, so stats are not mixed
+    assert [n for n in os.listdir(os.path.dirname(events)) if n.startswith('events-')]
+
+
+def test_generate_refused_while_converting(tmp_path, book):
+    project = str(tmp_path / 'p')
+    pp.create(book, project)
+    with pytest.raises(pp.PdfProjectError, match='還有頁面要轉換'):
+        pp.generate(project)
+
+
+def test_creating_over_a_project_is_refused(converted, book):
+    with pytest.raises(pp.PdfProjectError, match='已存在'):
+        pp.create(book, converted)
+
+
+# --- the lock once translation started ------------------------------------------
+
+def test_conversion_locked_after_the_first_translated_segment(converted):
+    pp.generate(converted)
+    _mark_one_translated(converted)
+    before = {n: open(os.path.join(converted, 'conversion', 'pages', n)).read()
+              for n in os.listdir(os.path.join(converted, 'conversion', 'pages')) if n.endswith('.json')}
+    structure = json.load(open(os.path.join(converted, 'conversion', 'structure.json')))
+    attempts = [
+        lambda: pp.convert(converted, redo={2}, backend=FakeBackend([])),
+        lambda: pp.convert(converted, backend=FakeBackend([])),
+        lambda: pp.edit_page(converted, 2, '<p>edited</p>'),
+        lambda: pp.approve_page(converted, 2),
+        lambda: pp.save_structure(converted, structure['entries'][:1]),
+        lambda: pp.generate(converted),
+    ]
+    for attempt in attempts:
+        with pytest.raises(pp.ConversionLockedError, match='翻譯已開始'):
+            attempt()
+    after = {n: open(os.path.join(converted, 'conversion', 'pages', n)).read() for n in before}
+    assert after == before and pp.stage(converted) == 'generated'
+    # the lock is free again after each refusal
+    with ProjectLock(converted):
+        pass
+
+
+def test_a_failed_segment_counts_as_started(converted):
+    pp.generate(converted)
+    pm = ProjectManager(converted)
+    pm.load()
+    seg = next(s for s in pm.data.segments if not s.passthrough)
+    seg.status = SegmentStatus.FAILED
+    pm.save()
+    with pytest.raises(pp.ConversionLockedError):
+        pp.generate(converted)
+
+
+def test_another_process_holding_the_lock_refuses_edits(converted):
+    child = hold_lock_in_child(converted)
+    try:
+        with pytest.raises(ProjectLockedError):
+            pp.approve_page(converted, 2)
+    finally:
+        child.stdin.close()
+        child.wait(timeout=10)
+
+
+# --- page edit, approve, redo with a note, structure edit ------------------------
+
+def test_edit_goes_through_the_shape_gate(converted):
+    page = os.path.join(converted, 'conversion', 'pages', '0003.json')
+    before = open(page).read()
+    for bad in ('<div>not allowed</div>', '<p>unclosed', 'loose text', '<p style="x">a</p>'):
+        with pytest.raises(pp.PageEditError) as e:
+            pp.edit_page(converted, 3, bad)
+        assert e.value.problems
+    assert open(page).read() == before
+    record = pp.edit_page(converted, 3, '<p class="cont">enated words.</p>\n<p>&mdash; a dash</p>')
+    assert record['status'] == 'edited' and '—' in record['xhtml']
+    assert record['rebuilt'] == pf.REBUILT[3]
+    # a later run keeps it; the stage stays review
+    fake = FakeBackend(responder=pf.responder())
+    pp.convert(converted, backend=fake)
+    assert fake.requests == [] and json.load(open(page))['status'] == 'edited'
+    with pytest.raises(pp.PdfProjectError, match='還沒有轉換'):
+        pp.edit_page(converted, 9, '<p>x</p>')
+
+
+def test_approve_and_a_failed_page_without_content(tmp_path, book):
+    project = str(tmp_path / 'p')
+    pp.create(book, project)
+    rebuilt = {**pf.REBUILT, 4: '<div>never right</div>'}
+    pp.convert(project, backend=FakeBackend(responder=pf.responder(rebuilt=rebuilt)))
+    info = pp.status(project)
+    assert info['failed'] == [4] and info['counts'] == {'ok': 4, 'failed': 1}
+    assert pp.approve_page(project, 2)['status'] == 'approved'
+    with pytest.raises(pp.PdfProjectError, match='沒有內容可核可'):
+        pp.approve_page(project, 4)
+    # the failed page's record says why: the gate's problems
+    record = json.load(open(os.path.join(project, 'conversion', 'pages', '0004.json')))
+    assert record['gate_problems'] and 'div' in record['gate_problems'][0]
+    assert all('div' in c['problems'][0] for c in record['calls'])
+
+
+def test_redo_with_a_note_reaches_that_pages_prompt_only(converted):
+    fake = FakeBackend(responder=pf.responder())
+    pp.convert(converted, redo={2, 3}, note='Keep the footnote marker as a superscript.', backend=fake)
+    rebuilds = [r for r in fake.requests if pf.kind_of(r) == 'rebuild']
+    assert sorted(pf.page_of(r) for r in rebuilds) == [2, 3]
+    for r in rebuilds:
+        assert 'Keep the footnote marker as a superscript.' in r.messages[0].content
+    checks = [r for r in fake.requests if pf.kind_of(r) == 'check']
+    assert not any('footnote marker as a superscript' in r.messages[0].content for r in checks)
+    record = json.load(open(os.path.join(converted, 'conversion', 'pages', '0002.json')))
+    assert record['note'] == 'Keep the footnote marker as a superscript.'
+    # not in the inputs digest: a later run redoes nothing
+    again = FakeBackend([])
+    pp.convert(converted, backend=again)
+    assert again.requests == []
+    # the event record has no note text
+    events = open(os.path.join(converted, 'conversion', 'events.jsonl')).read()
+    assert 'superscript' not in events
+    with pytest.raises(pp.PdfProjectError, match='超出範圍'):
+        pp.convert(converted, redo={6}, backend=FakeBackend([]))
+
+
+def test_redo_after_generate_goes_back_to_review(converted):
+    pp.generate(converted)
+    pp.convert(converted, redo={1}, backend=FakeBackend(responder=pf.responder()))
+    assert pp.stage(converted) == 'review'
+
+
+def test_structure_edit_makes_pages_stale(converted):
+    structure = json.load(open(os.path.join(converted, 'conversion', 'structure.json')))
+    assert [e['title'] for e in structure['entries']] == ['Chapter One', 'Chapter Two']
+    # unchanged: nothing happens
+    pp.save_structure(converted, structure['entries'])
+    assert pp.stage(converted) == 'review'
+    for bad in ([{'level': 5, 'title': 'x'}], [{'level': 2, 'title': ''}],
+                [{'level': 2, 'title': 'x', 'pdf_page': 99}], 'not a list'):
+        with pytest.raises(pp.PdfProjectError):
+            pp.save_structure(converted, bad)
+    pp.edit_page(converted, 4, '<p>Text read from a scanned page.</p>')
+    entries = [dict(e) for e in structure['entries']]
+    entries[1]['title'] = 'Chapter 2'
+    saved = pp.save_structure(converted, entries)
+    assert saved['entries'][1]['title'] == 'Chapter 2' and saved['edited'] and saved['source'] == 'outline'
+    assert pp.stage(converted) == 'converting'
+    with pytest.raises(pp.PdfProjectError, match='還有頁面要轉換'):
+        pp.generate(converted)
+    # every page is stale but the edited one
+    fake = FakeBackend(responder=pf.responder())
+    pp.convert(converted, backend=fake)
+    assert sorted({pf.page_of(r) for r in fake.requests}) == [1, 2, 3, 5]
+    assert '"Chapter 2"' in fake.requests[0].messages[0].content
+    assert pp.stage(converted) == 'review'
+
+
+# --- gate problems of a rejected fix ----------------------------------------------
+
+def test_rejected_fix_records_its_gate_problems(tmp_path, book):
+    project = str(tmp_path / 'p')
+    pp.create(book, project)
+    pp.convert(project, backend=FakeBackend(responder=pf.responder(fixed={2: '<p>fixed <blink>x</blink></p>'})))
+    record = json.load(open(os.path.join(project, 'conversion', 'pages', '0002.json')))
+    assert record['status'] == 'disputed' and record['xhtml'] == pf.REBUILT[2]
+    kinds = [i['kind'] for i in record['issues']]
+    assert kinds == ['text', 'fix_rejected'] and 'blink' in record['issues'][1]['where']
+    fix_call = [c for c in record['calls'] if c['kind'] == 'fix'][0]
+    assert 'blink' in fix_call['problems'][0]
+    events = [json.loads(x) for x in open(os.path.join(project, 'conversion', 'events.jsonl'))]
+    fix_event = [e for e in events if e.get('kind') == 'fix'][0]
+    assert fix_event['issues'] == ['shape'] and 'blink' not in json.dumps(events)
+    assert pp.status(project)['disputed'] == [2]
+
+
+# --- the shared creation function ----------------------------------------------------
+
+def test_init_web_and_generate_share_one_creation_function(tmp_path, monkeypatch, converted):
+    from translate import cli
+    calls = []
+    real = create_mod.create_project
+
+    def spy(project_dir, epub_file):
+        calls.append(os.path.basename(os.path.normpath(project_dir)))
+        return real(project_dir, epub_file)
+    monkeypatch.setattr(create_mod, 'create_project', spy)
+    epub = os.path.join(converted, 'conversion', 'book.epub')
+
+    pp.generate(converted)
+    monkeypatch.chdir(tmp_path)
+    copy = str(tmp_path / 'other.epub')
+    with open(epub, 'rb') as a, open(copy, 'wb') as b:
+        b.write(a.read())
+    assert CliRunner().invoke(cli, ['init', copy]).exit_code == 0
+    app = create_app(projects_dir=str(tmp_path / 'projects'))
+    app.config['TESTING'] = True
+    with app.test_client() as client:
+        response = client.post('/api/projects', json={'epub_path': copy, 'project_name': 'web'})
+    assert response.status_code == 200, response.get_json()
+    assert calls == ['book', 'other', 'web']
+
+
+def test_web_create_with_an_unreadable_book_leaves_no_directory(tmp_path):
+    bad = tmp_path / 'broken.epub'
+    bad.write_bytes(b'not a zip archive')
+    app = create_app(projects_dir=str(tmp_path / 'projects'))
+    app.config['TESTING'] = True
+    with app.test_client() as client:
+        response = client.post('/api/projects', json={'epub_path': str(bad), 'project_name': 'gone'})
+    assert response.status_code == 400
+    assert not os.path.exists(tmp_path / 'projects' / 'gone')
+
+
+# --- CLI -------------------------------------------------------------------------
+
+@pytest.fixture
+def cli_env(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(pipeline, 'make_backend', lambda: FakeBackend(responder=pf.responder()))
+    from translate import cli
+    return cli
+
+
+def test_cli_pdf2epub_project_non_stop(cli_env, book):
+    out = CliRunner().invoke(cli_env, ['pdf2epub', book, '--project', '-w', '2'])
+    assert out.exit_code == 0, out.output
+    assert '專案已可翻譯：projects/book' in out.output
+    assert pp.stage('projects/book') == 'generated'
+    assert ProjectManager('projects/book').exists()
+    # a second run resumes the same project: nothing to convert, generated again
+    out = CliRunner().invoke(cli_env, ['pdf2epub', book, '--project'])
+    assert out.exit_code == 0, out.output
+    # another PDF under the same name is refused
+    os.makedirs('other')
+    other = pf.make_book('other/book.pdf', outline=False)
+    out = CliRunner().invoke(cli_env, ['pdf2epub', other, '--project'])
+    assert out.exit_code == 1 and '另一本 PDF' in out.output
+
+
+def test_cli_review_status_redo_generate_start(cli_env, book):
+    cli = cli_env
+    out = CliRunner().invoke(cli, ['pdf2epub', book, '--project', '--review'])
+    assert out.exit_code == 0, out.output
+    assert '停在審閱階段' in out.output and not ProjectManager('projects/book').exists()
+
+    # translation commands on a project not generated yet: a message, not a traceback
+    for args in (['start', '-p', 'projects/book'], ['status', '-p', 'projects/book'],
+                 ['validate', 'projects/book']):
+        out = CliRunner().invoke(cli, args)
+        assert out.exit_code == 1 and (out.exception is None or isinstance(out.exception, SystemExit))
+        assert 'PDF 專案，還在轉換階段（review）' in out.output and 'pdf generate' in out.output
+
+    out = CliRunner().invoke(cli, ['pdf', 'status', '-p', 'projects/book'])
+    assert out.exit_code == 0, out.output
+    assert '審閱' in out.output and '頁面：ok 5' in out.output and '有爭議的頁面' not in out.output
+
+    out = CliRunner().invoke(cli, ['pdf', 'redo', '-p', 'projects/book', '2', '--note', 'A secret note'])
+    assert out.exit_code == 0, out.output
+    record = json.load(open('projects/book/conversion/pages/0002.json'))
+    assert record['note'] == 'A secret note'
+    log = open(os.path.join(os.environ[proclog.LOG_DIR_ENV], 'cli.log'), encoding='utf-8').read()
+    assert 'secret' not in log and 'note=<13 字元>' in log and 'cli pdf redo' in log
+
+    out = CliRunner().invoke(cli, ['pdf', 'redo', '-p', 'projects/book', 'x-y'])
+    assert out.exit_code == 2
+
+    out = CliRunner().invoke(cli, ['pdf', 'generate', '-p', 'projects/book'])
+    assert out.exit_code == 0, out.output
+    assert '分段完成' in out.output
+
+    with use_fake_backend(_echo_translator()):
+        out = CliRunner().invoke(cli, ['start', '-p', 'projects/book'])
+    assert out.exit_code == 0, out.output
+    out = CliRunner().invoke(cli, ['pdf', 'generate', '-p', 'projects/book'])
+    assert out.exit_code == 1 and '翻譯已開始' in out.output
+    out = CliRunner().invoke(cli, ['pdf', 'status', '-p', 'projects/book'])
+    assert '轉換已鎖定' in out.output
+
+
+def test_cli_pdf_convert_resumes_and_refuses_other_directories(cli_env, book, tmp_path):
+    cli = cli_env
+    pp.create(book, 'projects/book')
+    out = CliRunner().invoke(cli, ['pdf', 'convert', '-p', 'projects/book'])
+    assert out.exit_code == 0, out.output
+    assert pp.stage('projects/book') == 'generated'
+    out = CliRunner().invoke(cli, ['pdf', 'status', '-p', str(tmp_path)])
+    assert out.exit_code == 1 and '不是 PDF 專案' in out.output
+
+
+def test_cli_usage_errors(cli_env, book):
+    out = CliRunner().invoke(cli_env, ['pdf2epub', book, '--project', '--work', 'w'])
+    assert out.exit_code == 2 and '--work cannot be used with --project' in out.output
+    out = CliRunner().invoke(cli_env, ['pdf2epub', book, '--review'])
+    assert out.exit_code == 2
+    out = CliRunner().invoke(cli_env, ['pdf2epub', book, '--project', '--check-model', 'gpt-4'])
+    assert out.exit_code == 2 and 'check model' in out.output
+    assert not os.path.exists('projects/book')   # a refused setting leaves nothing

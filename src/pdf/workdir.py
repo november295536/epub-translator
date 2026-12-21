@@ -10,15 +10,18 @@ import tempfile
 
 
 class WorkDir:
-    def __init__(self, path: str):
+    def __init__(self, path: str, source_pdf: str | None = None):
+        """`source_pdf`: where the PDF copy lives when not in the work
+        directory (a project keeps it as `<project>/source.pdf`)."""
         self.path = os.path.abspath(path)
+        self._source_pdf = os.path.abspath(source_pdf) if source_pdf else None
 
     def file(self, *parts: str) -> str:
         return os.path.join(self.path, *parts)
 
     @property
     def source_pdf(self) -> str:
-        return self.file('source.pdf')
+        return self._source_pdf or self.file('source.pdf')
 
     @property
     def events(self) -> str:

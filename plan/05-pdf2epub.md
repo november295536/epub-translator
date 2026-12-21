@@ -255,28 +255,52 @@ are skipped. `--from` reruns from that step (pages: only the pages that need it,
 page files as they are).
 Progress on stderr (pages done / disputed / failed, tokens).
 
-## 7. Project integration (PR 2)
+## 7. Project integration (PR 2, built in 2.3.0)
 
-A PDF book is a translation project with a conversion stage before translation:
+A PDF book is a translation project with a conversion stage before translation
+(`src/pdf/project.py`):
 
 ```
-projects/<name>/source.pdf
-projects/<name>/conversion/        (the work directory of section 2)
-projects/<name>/source.epub        (written by generate)
-projects/<name>/project.json       (written by generate, as `init` does)
+projects/<name>/source.pdf          the project's copy of the PDF (the only copy)
+projects/<name>/conversion/         the work directory of section 2 (same layout), plus state.json
+projects/<name>/conversion/book.epub   the last generated EPUB
+projects/<name>/source.epub         written by generate
+projects/<name>/project.json        written by generate, as `init` does
 ```
 
-- Stage, stored in `conversion/state.json`: `converting` → `review` → `generated`.
-- **Generate** writes `source.epub` and creates the project data exactly as `init` (one shared
-  function), then the project is an ordinary schema 2 project.
-- **Locked once translation starts** (user decision): when any segment is not `pending`, the
-  conversion (page edits, structure edits, redo, generate) is refused (409 / CLI message). Before
-  that, generate may run again and replaces `source.epub` and `project.json`.
-- CLI: `translate.py pdf2epub PDF --project [--review]` (creates `projects/<name>/`; `--review`
-  stops at `review`), `translate.py pdf status -p DIR`, `translate.py pdf generate -p DIR`,
-  `translate.py pdf redo -p DIR PAGES [--note TEXT]` (the note goes to the rebuild prompt).
-- Concurrency: the conversion run and every conversion edit take `project.lock` (as translation
-  runs and edits do).
+- Stage, stored in `conversion/state.json`: `converting` (pages to convert) → `review` (a
+  conversion run completed) → `generated` (generate). A page edit or a redo after generate goes
+  back to `review` (the EPUB is older than the pages); a changed structure goes back to
+  `converting` (every page's inputs digest holds the structure, so every page but edited/approved
+  ones is stale). Generate is refused in `converting`.
+- **Generate** assembles the page files as they are (`pipeline.run(from_step='generate')`, with
+  a backend that refuses calls) into `conversion/book.epub`, then creates the project with the
+  function shared by CLI `init` and the web `POST /api/projects` (`src/core/create.py`,
+  `create_project`): an ordinary schema 2 project. Run again before translation it replaces
+  `source.epub` and `project.json`; `glossary.json` is kept and `log/events.jsonl` set aside
+  (as the web replace does), so statistics do not mix two EPUBs.
+- **Locked once translation starts** (user decision): when any segment other than passthrough
+  code (created `translated`) is not `pending`, every conversion change (convert/redo,
+  generate, page edit, page approve, structure edit) raises `ConversionLockedError` (CLI:
+  message, exit 1; the web maps it to 409 in PR 3).
+- Operations (each holds `project.lock`, like translation runs and edits): `create`,
+  `convert` (resume; `redo` pages, also edited/approved ones, with an optional `note` that goes
+  into the rebuild prompt of those pages only and is stored in the page record, not in its
+  digest), `status` (stage, page counts by status, disputed/failed pages, calls and tokens, the
+  last assembly's problems, `translation_started`), `edit_page` (through `xhtml.shape_problems`;
+  status `edited`), `approve_page` (`approved`; a failed page without XHTML cannot be
+  approved), `save_structure` (entries checked: level 1–4, a title, a PDF page in the book or
+  none; renumbered `e1…`; no entries → `inferred`), `generate`.
+- CLI: `translate.py pdf2epub PDF --project [--review]` (creates `projects/<name>/`, or resumes
+  the project made from the same PDF; default: converts, generates, ready to translate;
+  `--review` stops at `review`), `translate.py pdf status -p DIR`, `translate.py pdf convert -p DIR
+  [--review]` (resume without the original PDF path, e.g. after a structure edit),
+  `translate.py pdf generate -p DIR`, `translate.py pdf redo -p DIR PAGES [--note TEXT]` (stops at
+  `review`). The note is logged as its length only. `start` and the other project commands on a
+  PDF project without `project.json` name its stage and the next step.
+- A fix (or rebuild) the shape gate refused keeps its problems in the page record (the call
+  entry's `problems`; issue `fix_rejected`, or `fix_failed` when no fix reply came; a failed
+  page's `gate_problems`), so review shows why a page is disputed; `events.jsonl` keeps the code.
 
 ## 8. Web (PR 3)
 
@@ -298,7 +322,7 @@ projects/<name>/project.json       (written by generate, as `init` does)
 | PR | version | content | acceptance |
 |---|---|---|---|
 | 1 | 2.2.0 | `src/pdf/` (probe, extract, structure, pages, assemble, epub writer, report), `requirements-pdf.txt`, `translate.py pdf2epub`, tests | both test books converted whole (real calls); EPUBCheck passes; `init` + `validate` on each EPUB; a few chapters translated and exported; output viewed in Chrome (code page, table, chapter start, chart page, footnote); events hold no book text; no session left in `~/.copilot` |
-| 2 | 2.3.0 | project stage, shared init function, lock after translation starts, `pdf` CLI group | a PDF project through review → generate → translate → export; lock refuses edits after the first translated segment |
+| 2 | 2.3.0 | project stage, shared creation function, lock after translation starts, `pdf` CLI group | a PDF project through review → generate → translate → export; lock refuses edits after the first translated segment |
 | 3 | 2.4.0 | web pages of section 8 | the whole flow driven in Chrome: upload, progress, review a disputed page, edit, redo, approve, generate, start translation |
 
 Each PR: an implementer in `.worktree/`, review by three models (gpt-6.2-astra xhigh,

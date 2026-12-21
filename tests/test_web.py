@@ -3231,7 +3231,7 @@ class TestRound3ReplaceProjectUnderLock:
                          lock_free_for_other_process(project_dir)))
             return real_copy(src, dst)
 
-        with patch('src.web.blueprints.projects.shutil.copy2', copy):
+        with patch('src.core.create.shutil.copy2', copy):
             self._create(client, sample_epub)
         assert seen == [(True, False)]
         assert lock_free_for_other_process(project_dir)
@@ -3514,7 +3514,7 @@ class TestRound4RetranslateAcrossReplacement:
             return [Segment(id='ch1_seg0001', html=f'<p>{text}</p>', text=text,
                             word_count=2, segment_type=SegmentType.TEXT)]
 
-        with patch('src.web.blueprints.projects.Segmenter.segment_chapter', segment_chapter):
+        with patch('src.core.create.Segmenter.segment_chapter', segment_chapter):
             response = client.application.test_client().post('/api/projects', json={
                 'epub_path': sample_epub, 'project_name': self.NAME})
         assert response.status_code == 200, response.get_json()

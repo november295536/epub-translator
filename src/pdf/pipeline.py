@@ -55,14 +55,16 @@ def page_texts(doc, docling: dict | None, page_types: list[str]) -> list[str]:
             for i in range(doc.page_count)]
 
 
-def run(pdf_path: str, work_dir: str, *, out: str | None = None, from_step: str | None = None,
+def run(pdf_path: str, work_dir: str | WorkDir, *, out: str | None = None, from_step: str | None = None,
         redo: set[int] | frozenset = frozenset(), overrides: dict | None = None,
-        progress=lambda _msg: None, backend=None) -> Result:
-    """Run the conversion. Raises ConversionError, RunStopped (expired
-    login / backend unavailable: pages done are kept), KeyboardInterrupt."""
+        progress=lambda _msg: None, backend=None, notes: dict[int, str] | None = None) -> Result:
+    """Run the conversion. `notes`: a person's note per page, given to the
+    rebuild of that page when it is converted (not part of its inputs
+    digest). Raises ConversionError, RunStopped (expired login / backend
+    unavailable: pages done are kept), KeyboardInterrupt."""
     if from_step is not None and from_step not in STEPS:
         raise ConversionError(f'unknown step: {from_step}')
-    work = WorkDir(work_dir)
+    work = work_dir if isinstance(work_dir, WorkDir) else WorkDir(work_dir)
 
     def forced(step: str) -> bool:
         return from_step is not None and STEPS.index(step) >= STEPS.index(from_step)
@@ -92,7 +94,7 @@ def run(pdf_path: str, work_dir: str, *, out: str | None = None, from_step: str 
     state, error = 'failed', None
     try:
         result = _steps(work, doc, pdf_sha, settings, forced, redo, out, caller, progress,
-                        pages_kept=from_step == 'generate')
+                        pages_kept=from_step == 'generate', notes=notes or {})
         state = 'completed'
         return result
     except RunStopped as e:
@@ -111,7 +113,7 @@ def run(pdf_path: str, work_dir: str, *, out: str | None = None, from_step: str 
 
 
 def _steps(work: WorkDir, doc, pdf_sha: str, settings: dict, forced, redo, out, caller: Caller,
-           progress, pages_kept: bool = False) -> Result:
+           progress, pages_kept: bool = False, notes: dict | None = None) -> Result:
     """`pages_kept` (--from generate): no page is converted but those named
     in `redo`; the EPUB is assembled from the page files as they are."""
     # 1 probe
@@ -157,6 +159,7 @@ def _steps(work: WorkDir, doc, pdf_sha: str, settings: dict, forced, redo, out, 
         if pages_kept and p not in redo:
             continue
         pi = page_input(work, doc, docling, info, structure, figures, p)
+        pi.note = (notes or {}).get(p)
         digest = inputs_digest(pi, settings)
         if needs_work(work.read_page(p), digest, p in redo):
             todo.append((pi, digest))
