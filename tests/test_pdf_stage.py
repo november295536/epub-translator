@@ -121,6 +121,8 @@ def test_contents_pages_found_in_text_and_offset_from_titles():
                {'title': 'The Trend Is Your Friend', 'printed_page': '15'}]
     assert find_offset(entries, texts)[0] == 7
     assert find_toc_pages(['no contents here'] * 5) is None
+    gap = ['x', toc, 'titles without numbers', 'A 1\nB 2\nC 3\nD 4\nE 5', 'Chapter 1 text', 'x']
+    assert find_toc_pages(gap) == [2, 4]
 
 
 def test_structure_from_contents_pages_is_checked_and_fixed(tmp_path):

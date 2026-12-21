@@ -94,7 +94,8 @@ def outline_entries(doc) -> list[dict]:
 def find_toc_pages(texts: list[str]) -> list[int] | None:
     """[first, last] of the contents pages found in the page texts: a page
     with a "Contents" line and at least 3 lines ending in a page number, and
-    the pages after it that have at least 5 such lines."""
+    the pages after it that have at least 5 such lines (one page between two
+    such pages counts too: a scan's OCR can lose a page's numbers)."""
     def numbered(text):
         return sum(1 for line in text.splitlines() if _NUMBERED_LINE.search(line))
 
@@ -103,8 +104,13 @@ def find_toc_pages(texts: list[str]) -> list[int] | None:
         lines = texts[i].splitlines()
         if any(_CONTENTS_HEADING.match(line) for line in lines[:15]) and numbered(texts[i]) >= 3:
             last = i
-            while last + 1 < len(texts) and last - i < 10 and numbered(texts[last + 1]) >= 5:
-                last += 1
+            while last - i < 10:
+                if last + 1 < len(texts) and numbered(texts[last + 1]) >= 5:
+                    last += 1
+                elif last + 2 < len(texts) and numbered(texts[last + 2]) >= 5:
+                    last += 2   # one page between whose reading lost its numbers
+                else:
+                    break
             return [i + 1, last + 1]
     return None
 
