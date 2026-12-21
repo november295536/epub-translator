@@ -547,3 +547,51 @@ outline), while accurate mode changes code tokens, leaves wraps split and is 6�
 would be the candidate for a scan with no usable OCR layer, where Docling's ocrmac and Surya
 could be compared; this test set has no such scan.
 
+
+## 11. Rebuild + cross-vendor check (one rebuild, one check, one fix)
+
+Direction after the user's review: the page image is the authority, everything else is a
+labelled hint, and correctness is checked by a second model instead of a rule table
+(`scripts/verify/pdf_rebuild_verify.py`, its docstring has the prompts and the planting).
+
+Setup: book A's 11 test pages twice: **A** as printed (hint: the exact text layer + Docling),
+**S** an image-only render of the same pages (200 dpi gray, `make_scan`, no text layer; hint:
+Docling's ocrmac OCR, labelled "may be wrong"). Both are scored against A's text layer, so S
+has an exact answer key. Rebuild `claude-opus-5.5` high, check `gpt-6.2-sol` high, page image
+200 dpi to both. Then four kinds of error were planted (seeded) into every final page (letters
+swapped in a prose word, a digit changed, a sentence dropped, the case of a code identifier
+changed) and a fresh check call run on it. One run, 76 calls, no errors.
+
+| | A: Docling | A: rebuild | S: Docling OCR | S: rebuild | S: after fix |
+|---|---|---|---|---|---|
+| extra / missing words (11 pages) | 14 / 8 | 4 / 58 | 37 / 61 | 4 / 58 | 4 / 58 |
+| code tokens in order (pages 6, 7, 8, 10) | 1.0 / 0.991 / 0.994 / 0.994 | 1.0 / 0.991 / 0.972 / 0.994 | 0.957 / 0.921 / 0.864 / 0.968 | same as A | same |
+| logical code lines found | — | 83 / 91 | — | 83 / 91 | 83 / 91 |
+| table cells (p. 11) | 66 / 66 | 66 / 66 | 65 / 66 | 66 / 66 | 66 / 66 |
+
+- **The rebuild has no real text error on either version.** The 58 "missing" words are chart
+  text the rules keep inside the figure (17 on p. 5, 36 on p. 6) and two reference
+  artefacts: a ligature the text layer splits in two, and two words run together in the text
+  layer that the model printed correctly; the 4 "extra" are those same words. All code token
+  differences are print-hyphenated identifiers joined back (the reason 0.972 < 0.994); no code
+  character changed. From the image-only render the model produced the **same XHTML as from
+  the text layer** on pages 2, 5 and 6 and the same words everywhere: Docling's 37 + 61 OCR
+  errors are gone.
+- **The check caught every planted error: 46 of 46** (23 per version: 18 swapped letters,
+  12 digits, 8 code identifier case changes, 8 dropped sentences), with 1 other issue in those
+  22 calls (a heading level it had asked to change the other way the first time).
+- **What the check reported on the real rebuilds** (no planted errors): no text error (there
+  was none); structure and format opinions only: a heading level (h2 vs h3, 3 pages), a
+  chapter label outside the chapter's h1 (2), bold or italic as printed (a figure label, a
+  chapter label, 17 italic string literals in one code page), one URL split by a space. The
+  fix call applied them. These are judgement calls on structure, not errors of content; the
+  heading-level ones disagree between calls.
+- **Tokens** (22 pages, including the planted check): rebuild+fix 166k in / 27k out
+  (32 calls), check 195k in / 12k out (44 calls); all 76 calls answered. `~/.copilot` session folders and store rows were the same before and after (440; 46 / 38). Without the planted check about 7.5k in /
+  1.2k out (rebuild) and 6–7k in / 0.4k out (check) per page; a 300-page book roughly 4.3M
+  tokens in and 0.5M out.
+
+Limits: a clean 200 dpi render is far easier than a real scan (noise, skew, 500 ppi photos of
+paper); the planted errors are single, obvious edits (a subtle one such as a changed
+punctuation mark or a letter case in prose was not planted); one run; one book. The real scan
+(book B) has no answer key; its check needs a manual reading of the reported issues.
