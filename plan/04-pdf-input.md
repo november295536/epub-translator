@@ -643,3 +643,29 @@ general remedy: compute the word difference between the rebuild and the OCR / te
 readings (no rule table: only the list) and hand it to the check call as "these words are in
 a reading but not in the rebuild (or the reverse): confirm each against the image". The
 dropped `not` is in the OCR layer, so it would be on that list. Not yet measured.
+
+## 13. Word-difference list for the check, small-caps headings (book B again)
+
+Two changes after section 12 (user decisions): (1) the check call also gets a word list a
+program computes, the words a machine reading (scanner OCR layer, Docling OCR) has but the
+rebuild lacks and the rebuild's words no reading has, with "look up each on the image"
+(`--diff-list`; DIFF_NOTE in the script); (2) a heading printed in capitals takes the book
+structure's capitalisation and `class="smallcaps"` (the one class allowed). Same 7 pages,
+structure and seeds as section 12. List length: 1–16 words on text pages (mostly the running
+header and page number), about 75–80 on the two chart pages (chart text).
+
+- **Planted subtle errors: 27 of 27 caught, 0 other issues** (section 12: 26 of 27). All four
+  dropped short words were caught this time, including the dropped `not` on the page where it
+  was missed before, and `not`, `only` and `more` dropped on other pages.
+- The rebuild is unchanged in words (9 / 74 against the scanner OCR, all checked in section
+  12). Section headings are now in title case with `class="smallcaps"` on all three section
+  headings of the test pages; chapter headings h2 as before. Small inconsistency left: the
+  chapter number is in `<strong>` on one chapter start and not on the other (the check reports
+  the bold number; normalising the chapter label from the structure would settle it).
+- The check on the real rebuilds: the same straight-vs-curly quotes on one page (9, fixed)
+  and bold chapter numbers on the contents page (6) and a chapter start (1); nothing else.
+- Tokens (7 pages, planted check included): rebuild+fix 112k in / 9k out (10 calls), check
+  123k in / 6k out (14 calls); the list adds little (check input 120k → 123k).
+  `~/.copilot` unchanged.
+
+Limits: one run, 7 pages of one scan, planted errors of five kinds.

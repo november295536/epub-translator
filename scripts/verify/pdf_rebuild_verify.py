@@ -52,6 +52,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import collections
 import concurrent.futures
 import json
 import os
@@ -75,7 +76,7 @@ The PAGE IMAGE is the authority: your output must say exactly what is printed on
 Hints (use them, but the image decides):
 {hints}
 Reply with the XHTML fragment only: no code fences, no comments, no <html>/<body>.
-Tags allowed: """ + TAGS + """. No attributes except alt="" on img and href on a.
+Tags allowed: """ + TAGS + """. No attributes except alt="" on img, href on a and class="smallcaps" on h1-h4.
 Rules:
 - Leave out the running header, the page number and any page footer.
 - Keep the printed words exactly: do not add, drop, reword, translate, correct or complete text (keep the author's misspellings). A paragraph cut off at the page end stays cut off.
@@ -100,19 +101,32 @@ HINT_STRUCTURE = ('- BOOK STRUCTURE: the headings of the book, decided once for 
                   'page and its printed page number. A heading on this page that is in the structure takes exactly that '
                   'level (h1 for level 1 ... h4 for level 4); the chapter number or label printed with a chapter title is '
                   'part of the same heading. A heading not in the structure (a level below the contents) is one level '
-                  'below the nearest heading above it.')
+                  'below the nearest heading above it. A heading printed in capitals or small capitals whose title is in '
+                  'the structure is written with the capitalisation of the structure and class="smallcaps" on the heading '
+                  'element (the only class allowed).')
 
 CHECK = """You check a rebuilt book page against the PAGE IMAGE.
-Below: the hints the rebuild had, then the REBUILT XHTML. The rebuild was asked to: leave out running headers, page numbers and footers; keep every printed word exactly (no corrections); join prose words hyphenated at line ends; join print-wrapped code lines back; put charts in <figure> without their inner text; use the heading levels of the BOOK STRUCTURE when given (else h1/h2/h3 for chapter/section/subsection).
+Below: the hints the rebuild had, then the REBUILT XHTML. The rebuild was asked to: leave out running headers, page numbers and footers; keep every printed word exactly (no corrections); join prose words hyphenated at line ends; join print-wrapped code lines back; put charts in <figure> without their inner text; write a heading printed in capitals with the capitalisation of the BOOK STRUCTURE plus class="smallcaps" (not an issue); use the heading levels of the BOOK STRUCTURE when given (else h1/h2/h3 for chapter/section/subsection).
 {hints}
 Read the image line by line and list EVERY place where the XHTML differs from what is printed, judged by those rules: a wrong, missing or extra character, word, digit or symbol (code above all), a missing or extra line, sentence or block, wrong reading order, wrong structure (table cells, list, heading level, code block, figure), italic/bold lost or added.
 Do not report differences the rules ask for. Report only what you can see in the image.
 Reply with JSON only: {{"issues": [{{"kind": "text|code|missing|extra|structure|format", "found": "the XHTML's text (short, exact)", "expected": "what the image shows (short, exact)", "where": "a few words of context"}}]}}. No issues: {{"issues": []}}.
 """
 
+DIFF_NOTE = """
+WORD DIFFERENCES (computed by a program, case and punctuation ignored): words a machine reading of this page has but the rebuilt XHTML lacks: {missing}
+Words in the rebuilt XHTML that no machine reading has: {extra}
+The readings can be wrong too. Look up EACH of these words on the page image and report every one where the XHTML is wrong (a word dropped or added, a misreading kept or introduced). Words the rules leave out (running header, page number, text inside a chart) are not issues.
+"""
+
 FIX = ('A check of your XHTML against the page image reported these issues:\n{issues}\n'
        'Look at the image again. Fix each issue the image confirms; keep your text where the image shows the report is wrong. '
        'Reply again with the complete corrected XHTML fragment only.')
+
+
+def structure_problems(xhtml: str):
+    """The repair trial's gate, with class="smallcaps" on headings allowed."""
+    return rt.structure_problems(re.sub(r'<(h[1-4]) class="smallcaps">', r'<\1>', xhtml))
 
 
 def page_png(pdf: str, page: int, dpi: int, tmp: str) -> bytes:
@@ -169,10 +183,36 @@ def call(backend, model, effort, timeout, messages, images, log):
     return resp.text
 
 
+def reading_texts(case: dict) -> list[str]:
+    """The machine readings of the page as plain text: the text layer (or scanner OCR) and Docling's text."""
+    out = [re.sub(r'\| [^|:]+: ', '', re.sub(r'^\S+ \S+ \S+ ', '', ln)) for ln in case['layer'].split('\n')] if case['layer'] else []
+    texts = ['\n'.join(out)] if out else []
+    blocks, _ = pb.parse_html(case['docling'])
+    texts.append('\n'.join(b['text'] for b in blocks))
+    return texts
+
+
+def word_diff(case: dict, xhtml: str) -> tuple[list[str], list[str]]:
+    """Words a reading has more often than the rebuild, and rebuild words no reading has."""
+    blocks, _ = pb.parse_html(xhtml)
+    out = pb.words('\n'.join(b['text'] for b in blocks))
+    readings = [pb.words(t) for t in reading_texts(case)]
+    union = collections.Counter()
+    missing = collections.Counter()
+    for r in readings:
+        union |= r
+        missing |= (r - out)
+    extra = out - union
+    return sorted(missing.elements()), sorted(extra.elements())
+
+
 def check_call(backend, args, case, xhtml, log):
     from src.llm import Image, Message
     legend, body = hints_for(case)
     prompt = CHECK.format(hints=legend) + f'\n{body}\n\nREBUILT XHTML:\n{xhtml}\n'
+    if args.diff_list:
+        missing, extra = word_diff(case, xhtml)
+        prompt += DIFF_NOTE.format(missing=' '.join(missing) or '(none)', extra=' '.join(extra) or '(none)')
     reply = call(backend, args.check_model, args.check_effort, args.timeout, [Message('user', prompt)],
                  [Image(case['png'], 'image/png')], log)
     if reply is None:
@@ -326,7 +366,7 @@ def run_case(case: dict, args, backend) -> dict:
         reply = call(backend, args.rebuild_model, args.rebuild_effort, args.timeout, messages, images, log)
         if reply is None:
             break
-        problems, _ = rt.structure_problems(rt.clean_reply(reply))
+        problems, _ = structure_problems(rt.clean_reply(reply))
         if not problems or attempt == 2:
             break
         messages += [Message('assistant', reply), Message('user', 'Your reply has these problems:\n- '
@@ -345,7 +385,7 @@ def run_case(case: dict, args, backend) -> dict:
         messages += [Message('assistant', reply),
                      Message('user', FIX.format(issues=json.dumps(issues, ensure_ascii=False, indent=0)))]
         fixed = call(backend, args.rebuild_model, args.rebuild_effort, args.timeout, messages, images, log)
-        if fixed is not None and not rt.structure_problems(rt.clean_reply(fixed))[0]:
+        if fixed is not None and not structure_problems(rt.clean_reply(fixed))[0]:
             final = rt.clean_reply(fixed)
             result['fixed'] = True
         else:
@@ -380,6 +420,7 @@ def main(argv=None) -> int:
     ap.add_argument('--timeout', type=float, default=900)
     ap.add_argument('--workers', type=int, default=6)
     ap.add_argument('--plant-all', action='store_true')
+    ap.add_argument('--diff-list', action='store_true', help='give the check call the word differences against the readings')
     ap.add_argument('--plant', choices=['obvious', 'subtle'], default='obvious')
     ap.add_argument('--structure', help='BOOK STRUCTURE JSON from pdf_book_structure.py: {"entries": [...], "offset": N}')
     ap.add_argument('--out')
@@ -427,7 +468,7 @@ def main(argv=None) -> int:
             print(f'done {c["key"]}', file=sys.stderr)
     time.sleep(2)
     report = {'settings': {k: getattr(args, k) for k in ('rebuild_model', 'rebuild_effort', 'check_model',
-                                                         'check_effort', 'dpi', 'plant', 'structure')},
+                                                         'check_effort', 'dpi', 'plant', 'structure', 'diff_list')},
               'pages': pages, 'results': dict(sorted(results.items())),
               'sessions_before': before, 'sessions_after': rt.session_counts()}
     print(json.dumps(report, indent=1))
