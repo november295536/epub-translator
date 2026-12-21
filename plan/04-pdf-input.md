@@ -115,6 +115,7 @@ pairwise agreement between tools and a spot check of the differing words (sectio
 | Docling `--enrich-code` (CPU) | 0.968 | 0.968 | 0.955 | 0 | 1 | 0 | 7 | 0.858 | 0.984 | 19 / 0 | 2 | 4 | 5 / [2] | 53.8 | 2961 | 3637 |
 | Marker (auto = fast on MPS) | 0.985 | 0.995 | 0.973 | 2 | 0 | 0 | 0 | 0 | 0 | 0 / 0 | 2 | 0 | 6 / [2] | 0.36 | 914 | 848 |
 | Marker `--mode balanced` | 0.989 | 0.995 | 0.977 | 2 | 0 | 0 | 0 | 0 | 0 | 0 / 0 | 2 | 0 | 6 / [2] | 0.53 | 1061 | 1050 |
+| Marker `--mode accurate` (section 10) | 0.973 | 0.998 | 0.966 | 1 | 0 | 0 | 8 | 0.811 | 0.974 | 17 / 1 | 2 | 2 | 6 / [1, 2, 3] | 11.93 | 3291 | 1461† |
 | MinerU (default tier) | 0.976 | 0.996 | 0.968 | 1 | 0 | 0 | 5 | 0.732 | 0.986 | 18 / 1 | 1 | 2 | 6 / [1, 2] | 7.48 | 2494 | 4762 |
 
 \* Docling's "joined" is an artefact: it joins *every* line of a code block into one line
@@ -142,7 +143,7 @@ Structural observations (no text quoted):
   block and no picture at all** (its block counts list Text, SectionHeader, Table, PageHeader,
   ListGroup, TableOfContents; no Code, no Picture/Figure): code is flattened into
   paragraphs and the EPUB would have no figures. Headings 6 of 7, one level. The "accurate"
-  (full Surya VLM) mode needs `llama-server` from llama.cpp and could not be run (section 5).
+  (full Surya VLM) mode was run later (section 10).
 - **MinerU 4.4.6** is the only tool with **code blocks that keep their lines** at a normal
   speed (0.732 lines kept, 0.986 tokens in order), the only one with **two heading levels**,
   and finds the table and exports 2 images (embedded as base64 in its Markdown; which two is for the visual check). But it reads the page as an image:
@@ -160,6 +161,7 @@ Structural observations (no text quoted):
 | Docling `--ocr-mode full_page` | 0.969 | 0.995 | 0.937 | 2 | 1 | 1 | 4 | 6 / [2] | 1.94 | 1994 | 3343 |
 | Marker (default) | 0.987 | 0.976 | 0.946 | 1 | 2 | 2 | 0 | 7 / [2] | 0.85 | 1664 | 1598 |
 | Marker `--force_ocr` | 0.987 | 0.976 | 0.946 | 1 | 2 | 2 | 0 | 7 / [2] | 0.78 | 1676 | 1610 |
+| Marker `--mode accurate` (section 10) | 0.969 | 0.996 | 0.941 | 1 | 1 | 1 | 3 | 7 / [1, 2, 3] | 8.32 | 3267 | 572† |
 | MinerU (default `--ocr-mode auto`) | 0.971 | 0.994 | 0.939 | 0 | 1 | 0 | 3 | 5 / [1, 2] | 11.45 | 2539 | 3567 |
 | MinerU `--ocr-mode ocr` | 0.971 | 0.994 | 0.939 | 0 | 1 | 0 | 3 | 5 / [1, 2] | 11.03 | 2538 | 3553 |
 
@@ -181,6 +183,7 @@ Marker~MinerU 0.979; default vs forced OCR: Docling 0.997, Marker 1.000, MinerU 
 | Calibre | 0.975 | 0.965 | 0.855 | 320 | 12 | 0 | 0 | 1 | 0.20 | 160 | 101 |
 | Docling | 0.942 | 0.998 | 0.903 | 0 | 0 | 15 | 7 | 22 | 1.35 | 1269 | 3657 |
 | Marker | 0.966 | 0.988 | 0.924 | 7 | 0 | 19 | 0 | 22 | 0.72 | 1572 | 1505 |
+| Marker `--mode accurate` (section 10) | 0.942 | 0.985 | 0.901 | 2 | 0 | 15 | 7 | 22 | 14.58 | 3361 | 699† |
 | MinerU | 0.930 | 0.983 | 0.888 | 0 | 0 | 15 | 12 | 22 | 10.65 | 2559 | 5048 |
 
 Calibre's low bigram recall (0.855) and 682 paragraphs show columns broken into lines; the
@@ -253,7 +256,7 @@ Machine: macOS 26 arm64, 10 cores, 16 GB RAM. Python 3.12.7, one uv venv per too
 |---|---|---|---|---|
 | Calibre `ebook-convert` | 8.5.0 | GPL-3 | already installed (app) | no OCR; text-layer only |
 | Docling | 2.159.1 (core 2.110.0, models 4.0.6, parse 7.29.1; torch 2.16.0) | MIT | `uv pip install docling ocrmac` (1.1 GB venv) | the default OCR engine (auto → RapidOCR on torch) failed on MPS (`torch.load weights_only` error on its checkpoint); `--ocr-engine ocrmac` (macOS Vision) works and was used for every run. `--enrich-code` is CPU-only. |
-| Marker | marker-pdf 2.2.1 (surya-ocr 0.24.1, indra-ocr 1.3.1, onnxruntime 1.32.0) | code Apache-2.0 (no longer GPL-3 in this version); models OpenRAIL-M (README badge) | `uv pip install marker-pdf` (430 MB venv; no torch) | default on MPS = "fast" (Indra ONNX). `--mode accurate` needs `llama-server` (llama.cpp: `brew install llama.cpp` or `LLAMA_CPP_BINARY`); not installed: running a downloaded llama.cpp binary was blocked by this session's permission policy, so the VLM mode is untested. |
+| Marker | marker-pdf 2.2.1 (surya-ocr 0.24.1, indra-ocr 1.3.1, onnxruntime 1.32.0) | code Apache-2.0 (no longer GPL-3 in this version); models OpenRAIL-M (README badge) | `uv pip install marker-pdf` (430 MB venv; no torch) | default on MPS = "fast" (Indra ONNX). `--mode accurate` needs `llama-server` (llama.cpp: `brew install llama.cpp` or `LLAMA_CPP_BINARY`); installed later with `brew install llama.cpp` (1.2.0, 31 MB with ggml); the mode downloads `datalab-to/surya-ocr-2.5-gguf` (`surya-2.5.gguf` + mmproj, 1.39 GB) on first use (section 10). |
 | MinerU | 4.4.6 (torch 2.16.0) | "MinerU Open Source License": Apache-2.0 plus a commercial threshold (100 M MAU or USD 20 M monthly revenue) and an attribution duty for online services (no longer AGPL in this version) | `uv pip install mineru` (the `[core]` extra no longer exists; 1.3 GB venv, ~1.2 GB models from Hugging Face on first run) | the CLI was rewritten: `mineru` is now a "document library" client with telemetry and a server; batch parsing is `mineru-kit parse IN -o OUT [--ocr-mode auto|txt|ocr] [--tier ...]` (tier default "standard" on MPS). Run with `MINERU_TELEMETRY_DISABLED=1`; never with `--remote` (that uploads to mineru.net). First run hung for 6 min in a safetensors model-loading deadlock after the download (0% CPU) and was stopped; the second run worked. |
 | PyMuPDF (scripts) | 2.3 (MuPDF 1.28.7) | AGPL-3 / commercial | `uv pip install pymupdf` | |
 | poppler `pdftotext` | 26.04.0 | GPL | installed | reference text layer |
@@ -503,5 +506,44 @@ check), with one retry. Heading levels and chapter titles from the PDF outline.*
   twice the memory, it changes code characters, and its CLI changed under us). Marker and Calibre
   are out.
 - Open limits: 18 test pages in all, one run per configuration, one scan whose OCR layer was
-  already good; Marker `--mode accurate` untested (needs `llama-server`).
+  already good; Marker `--mode accurate` measured on the test pages only, not on a whole book (section 10).
+
+## 10. Marker `--mode accurate` (added after section 9)
+
+Run on request after the recommendation, same test pages and scoring as section 3
+(rows marked "section 10" in tables 3.1–3.3). Setup: `brew install llama.cpp` (1.2.0;
+`llama-server` on PATH, which Surya finds by itself); on first use Surya downloads its GGUF
+model (1.18 GB) and vision projector (0.21 GB) into `~/.cache/huggingface`. Marker starts
+`llama-server` itself and stopped it after each command (none left running).
+In this mode every page is OCR'd by the local VLM; the PDF text layer is not read.
+
+† footprint is Marker's own process; `llama-server` runs as a separate process (its memory
+shows in the RSS column, which `time -l` takes over the child processes as well).
+
+Findings (numbers; no text quoted):
+
+- **Far better than Marker's default mode**, which found no code and no image: book A has
+  8 code blocks with 0.811 of the source lines kept (MinerU 0.732, Docling 0.008), both
+  figures exported, and the only **three heading levels** with the fewest order disagreements
+  with the outline (3; Docling and MinerU 8). On the scan the two charts are exported as images
+  and no chart is turned into a table (the one table on both scan runs, Marker accurate and
+  Docling, is the contents page). The paper: 7 of 7 figures (like Docling), 15 tables.
+- **Code is not exact.** Of the token differences against the text layer most are fixes of
+  print hyphenation inside identifiers (joined correctly), but it also renamed one variable
+  occurrence (one letter dropped, so the code would no longer run), changed the case of one
+  token in a comment and added one bracket: 0.974 tokens in order, the lowest of the tools that
+  keep code lines (MinerU 0.986, Docling 0.993). 17 of 22 print-wrapped comments stay split.
+- **Text** is about level with Docling: recall 0.973 / 0.969 / 0.942 and precision
+  0.998 / 0.996 / 0.985 on book A / scan / paper.
+- **Slow:** 8–15 s per page (11.9 on book A, 14.6 on the paper) including model load, against
+  Docling's 1.3–2 s; a 300-page book would take roughly an hour (not measured; whole-book runs
+  of Marker's default mode crashed, section 3.4). Peak RSS about 3.3 GB with `llama-server`.
+- **Disk:** 430 MB venv + 1.39 GB model + 31 MB llama.cpp/ggml.
+
+Effect on the recommendation (section 9): none. Accurate mode's gains (code lines, heading
+levels) are exactly what the checked text-only repair pass already gives Docling's output
+(all code multi-line, every wrap joined, no code token changed; heading levels from the
+outline), while accurate mode changes code tokens, leaves wraps split and is 6–10x slower. It
+would be the candidate for a scan with no usable OCR layer, where Docling's ocrmac and Surya
+could be compared; this test set has no such scan.
 
