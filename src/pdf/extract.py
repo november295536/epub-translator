@@ -1,0 +1,145 @@
+"""Step 2, extract → docling.json, figures.json, images/, pages/NNNN.png
+(plan/05-pdf2epub.md section 3.2). No model call.
+
+Docling (imported lazily: only this step needs it, and the test suite runs
+without it) reads the whole PDF; OCR with `ocrmac` on macOS, else Docling's
+default engine. Page images for the models come from PyMuPDF (gray PNG).
+Figures are Docling's picture items: one embedded raster image is taken as
+is, anything else is rendered from its box."""
+
+from __future__ import annotations
+
+import logging
+import os
+import sys
+
+from src.pdf.workdir import WorkDir, write_bytes
+
+logger = logging.getLogger(__name__)
+
+EXTRACT_VERSION = 1
+
+
+class ExtractError(Exception):
+    """Docling is missing or failed."""
+
+
+def run_docling(pdf_path: str) -> dict:
+    """Docling's document for the PDF, as its JSON dict."""
+    try:
+        from docling.datamodel.base_models import InputFormat
+        from docling.datamodel.pipeline_options import PdfPipelineOptions
+        from docling.document_converter import DocumentConverter, PdfFormatOption
+    except ImportError as e:
+        raise ExtractError('Docling is not installed: pip install -r requirements-pdf.txt') from e
+    options = PdfPipelineOptions()
+    options.do_ocr = True
+    if sys.platform == 'darwin':
+        try:
+            from docling.datamodel.pipeline_options import OcrMacOptions
+            import ocrmac  # noqa: F401 - the engine Docling will load
+            options.ocr_options = OcrMacOptions()
+        except ImportError:
+            logger.warning('ocrmac is not installed: Docling uses its default OCR engine')
+    converter = DocumentConverter(format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=options)})
+    result = converter.convert(pdf_path)
+    return result.document.export_to_dict()
+
+
+def render_png(page, dpi: int, gray: bool = True, clip=None) -> bytes:
+    import pymupdf
+    pix = page.get_pixmap(dpi=dpi, colorspace=pymupdf.csGRAY if gray else pymupdf.csRGB, clip=clip, alpha=False)
+    return pix.tobytes('png')
+
+
+def render_pages(doc, work: WorkDir, dpi: int, progress=None) -> None:
+    for i, page in enumerate(doc, start=1):
+        write_bytes(work.page_png(i), render_png(page, dpi))
+        if progress and i % 50 == 0:
+            progress(f'頁面圖片：{i}/{doc.page_count}')
+
+
+def figures_from_docling(docling: dict) -> list[dict]:
+    """Docling's body pictures as figures: id `fig-PPPP-K` (K per page, in
+    body order), page, bbox in points from the top left."""
+    pages = docling.get('pages', {})
+    figures, per_page = [], {}
+    for pic in docling.get('pictures', []):
+        if pic.get('content_layer', 'body') != 'body' or not pic.get('prov'):
+            continue
+        prov = pic['prov'][0]
+        page = prov['page_no']
+        box = prov['bbox']
+        height = pages.get(str(page), {}).get('size', {}).get('height')
+        if box.get('coord_origin', 'BOTTOMLEFT') == 'BOTTOMLEFT' and height:
+            top, bottom = height - box['t'], height - box['b']
+        else:
+            top, bottom = box['t'], box['b']
+        per_page[page] = per_page.get(page, 0) + 1
+        fid = f'fig-{page:04d}-{per_page[page]}'
+        figures.append({'id': fid, 'page': page,
+                        'bbox': [round(box['l'], 1), round(min(top, bottom), 1),
+                                 round(box['r'], 1), round(max(top, bottom), 1)],
+                        'file': None, 'source': None})
+    return figures
+
+
+def _overlap(a, b) -> float:
+    """Intersection over union of two boxes."""
+    x0, y0, x1, y1 = max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3])
+    inter = max(0.0, x1 - x0) * max(0.0, y1 - y0)
+    union = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
+    return inter / union if union > 0 else 0.0
+
+
+def save_figure(doc, figure: dict, work: WorkDir, figure_dpi: int) -> None:
+    """Write the figure's image file; sets `file` and `source`."""
+    import pymupdf
+    page = doc[figure['page'] - 1]
+    box = figure['bbox']
+    raster = [info for info in page.get_image_info(xrefs=True)
+              if info.get('xref') and _overlap(box, info['bbox']) >= 0.8]
+    data, ext = None, 'png'
+    if len(raster) == 1:
+        try:
+            img = doc.extract_image(raster[0]['xref'])
+            if img and img.get('ext') in ('png', 'jpeg', 'jpg'):
+                data, ext = img['image'], ('jpg' if img['ext'] in ('jpeg', 'jpg') else 'png')
+            else:
+                pix = pymupdf.Pixmap(doc, raster[0]['xref'])
+                if pix.n - pix.alpha >= 4:  # CMYK and the like
+                    pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
+                data = pix.tobytes('png')
+        except Exception as e:  # noqa: BLE001 - a figure falls back to a render
+            logger.warning('figure %s: embedded image unreadable (%s), rendered instead', figure['id'], e)
+            data = None
+    source = 'raster'
+    if data is None:
+        source = 'render'
+        data = render_png(page, figure_dpi, gray=False, clip=pymupdf.Rect(box))
+        ext = 'png'
+    name = f'images/{figure["id"]}.{ext}'
+    write_bytes(work.file(name), data)
+    figure.update(file=name, source=source)
+
+
+def extract(work: WorkDir, doc, settings: dict, pdf_sha256: str, *, docling_needed: bool,
+            progress=None) -> None:
+    """Run the step: Docling (when `docling_needed`: no current docling.json),
+    page images, figures."""
+    if docling_needed:
+        if progress:
+            progress('Docling 讀取整份 PDF…')
+        work.write_json('docling.json', run_docling(work.source_pdf))
+    if progress:
+        progress('頁面圖片…')
+    render_pages(doc, work, settings['dpi'], progress)
+    docling = work.read_json('docling.json')
+    figures = figures_from_docling(docling)
+    for old in os.listdir(work.file('images')):
+        os.remove(work.file('images', old))
+    for figure in figures:
+        save_figure(doc, figure, work, settings['figure_dpi'])
+    work.write_json('figures.json', figures)
+    work.write_json('extract.json', {'version': EXTRACT_VERSION, 'pdf_sha256': pdf_sha256,
+                                     'dpi': settings['dpi'], 'figure_dpi': settings['figure_dpi']})
