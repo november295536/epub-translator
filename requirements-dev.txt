@@ -4,3 +4,5 @@
 mutmut==3.8.1
 # Test fixtures (tests/conftest.py builds sample EPUBs with it); not used by src/
 ebooklib>=0.18
+# PDF tests (tests/test_pdf*.py generate small PDFs); also in requirements-pdf.txt
+pymupdf>=1.24
