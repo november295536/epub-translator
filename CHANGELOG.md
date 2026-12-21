@@ -11,15 +11,24 @@ Newest first. Each pull request that changes `src/`, `translate.py` or
   creates `projects/<name>/` with `source.pdf` and the work directory
   `conversion/`, converts the pages and (unless `--review`) generates the EPUB
   into the project; a second run resumes. Stage in `conversion/state.json`:
-  `converting` → `review` → `generated`. New `pdf` group: `status`, `convert`,
+  `converting` (also while a conversion run goes on or after one stopped) →
+  `review` (a run completed) → `generated`. New `pdf` group: `status`, `convert`,
   `redo PAGES [--note TEXT]` (the note goes to the rebuild of those pages
   only; logged as its length), `generate`. Operations for the web (PR 3):
   page edit through the shape gate (`edited`), approve (`approved`), structure
   edit (pages become stale; stage back to `converting`). Every conversion
   change takes `project.lock` and is refused (`ConversionLockedError`) once a
-  segment other than passthrough code is no longer pending; before that,
-  generate replaces `source.epub` and `project.json` (glossary kept, event
-  record set aside).
+  segment other than passthrough code is no longer pending or has a saved
+  translation; before that, generate replaces `source.epub` and
+  `project.json` (glossary and the translation settings — backend, model,
+  effort, timeout, brief — kept, event record set aside). A conversion
+  setting refused changes nothing. Translation (CLI `start`, web start and
+  retranslate) is refused on a PDF project whose stage is not `generated`
+  (its EPUB is older than the pages). `init` and the web create refuse a PDF
+  project's directory. In one process (the web) one conversion change runs at
+  a time per project (a second one: `ProjectLockedError`), under the
+  project mutex for its checks and writes, and refused while the caller's
+  `busy()` reports a translation task.
 - One project-creation function (`src/core/create.py`, `create_project`) for
   CLI `init`, the web `POST /api/projects` and PDF generate. The web no longer
   leaves an empty project directory behind for an EPUB it cannot read.
@@ -28,7 +37,8 @@ Newest first. Each pull request that changes `src/`, `translate.py` or
   entry, `gate_problems` on a failed page); the event record still has only
   the code.
 - `start`, `status`, `validate`, `migrate` and the other project commands on
-  a PDF project whose EPUB is not generated yet say so and name the next step.
+  a PDF project whose EPUB is not generated yet (no `project.json`) say so and
+  name the next step.
 
 ## 2.2.0
 

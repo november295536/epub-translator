@@ -13,6 +13,7 @@ from src.core import create as project_create
 from src.core.events import retired
 from src.core.project import ProjectLock, ProjectLockedError, ProjectManager, project_mutex
 from src.epub.extractor import EPUBError, EPUBExtractor
+from src.pdf import project as pdf_project
 from src.web.tasks import TaskManager
 
 
@@ -149,6 +150,8 @@ def create_project():
         with project_mutex(project_dir):
             if TaskManager().task_active(project_name):
                 return jsonify({'error': '專案正在翻譯中，請先停止翻譯再重新建立'}), 409
+            if pdf_project.is_pdf_project(project_dir):   # an EPUB never replaces a PDF conversion
+                return jsonify({'error': f'同名的 PDF 專案已存在：{project_name}；請改用其他專案名稱'}), 409
             # Under the mutex: a delete cannot remove it before the lock
             new_dir = not os.path.isdir(project_dir)
             os.makedirs(project_dir, exist_ok=True)

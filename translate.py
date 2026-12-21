@@ -150,6 +150,11 @@ def init(epub_file):
         click.echo(f"專案已存在：{project_dir}")
         click.echo("如需重新初始化，請先刪除專案目錄。")
         sys.exit(1)
+    from src.pdf import project as pdf_project
+    if pdf_project.is_pdf_project(project_dir):
+        click.echo(f"PDF 專案已存在（轉換中）：{project_dir}")
+        click.echo("請改檔名，或先刪除該專案目錄。")
+        sys.exit(1)
 
     click.echo(f"正在解析 EPUB：{epub_file}")
     try:
@@ -231,6 +236,11 @@ def start(project, backend, model, workers, retry_failed):
 
 
 def _start(project_dir, backend, model, workers, retry_failed):
+    from src.pdf import project as pdf_project
+    refused = pdf_project.translation_refused(project_dir)   # under the lock
+    if refused:
+        click.echo(refused)
+        sys.exit(1)
     pm = ProjectManager(project_dir)
     pm.load()  # under the lock: the backend and model are checked against this
     if _select_model(pm, backend, model):
@@ -956,7 +966,8 @@ def migrate(project_dir, dry_run):
     Writes nothing unless every chapter matches; keeps the previous
     project.json as project.schema1.json.
     """
-    _pdf_not_generated(project_dir)
+    if not os.path.isfile(os.path.join(project_dir, 'project.json')):
+        _pdf_not_generated(project_dir)
     try:
         report = migrate_project(project_dir, dry_run=dry_run)
     except (MigrationError, ProjectLockedError) as e:
@@ -1372,10 +1383,11 @@ def _find_project(project_dir: str | None) -> str | None:
 
 def _pdf_not_generated(project_dir: str) -> None:
     """A PDF project still converting or in review has no project.json yet:
-    say so (exit 1) instead of 'no project'."""
+    say so (exit 1) instead of 'no project'. Nothing for any other
+    directory, nor for a PDF project whose EPUB is generated."""
     from src.pdf import project as pdf_project
     stage = pdf_project.stage(project_dir)
-    if stage is None:
+    if stage is None or stage == 'generated':
         return
     step = (f"translate.py pdf convert -p {project_dir}" if stage == 'converting'
             else f"translate.py pdf generate -p {project_dir}")

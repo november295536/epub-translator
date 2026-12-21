@@ -8,24 +8,33 @@ projects/<name>/source.epub         written by generate
 projects/<name>/project.json        written by generate (src/core/create.py, as `init`)
 ```
 
-Stage (`conversion/state.json`): `converting` (pages to convert) →
-`review` (every page done, EPUB not generated since the last change) →
+Stage (`conversion/state.json`): `converting` (pages to convert, or a
+conversion run going on or interrupted) →
+`review` (a conversion run completed, EPUB not generated since) →
 `generated` (project.json matches the pages). A page edit or a redo after
 generate goes back to `review`, a structure edit to `converting` (every
 page is stale through its inputs digest).
 
 Every operation that changes the conversion takes `project.lock` and is
 refused (ConversionLockedError) once translation started: a segment other
-than passthrough code is no longer `pending`."""
+than passthrough code is no longer `pending`, or has a saved translation.
+In one process (the web server, whose threads share `project.lock`) a
+change also holds an in-process lock of its own (a second change at the
+same time gets ProjectLockedError at once) and takes `project_mutex` for
+its checks and its writes of `project.json`/`state.json`; the caller tells
+it whether a translation task of the project is active (`busy`)."""
 
 from __future__ import annotations
 
 import os
 import shutil
+import threading
 import uuid
+from collections.abc import Callable
 
 from src.core import create as project_create
-from src.core.project import ProjectLock, ProjectManager, SegmentStatus, sha256_file
+from src.core.project import (ProjectLock, ProjectLockedError, ProjectManager, SegmentStatus,
+                              project_mutex, sha256_file)
 from src.pdf import pipeline
 from src.pdf.probe import open_pdf
 from src.pdf.settings import merge
@@ -86,36 +95,86 @@ def _write_state(work: WorkDir, state: dict, **changes) -> dict:
 
 def translation_started(project_dir: str) -> bool:
     """Whether a segment (other than passthrough code, created translated)
-    is no longer pending."""
+    is no longer pending or has a saved translation (a review save keeps
+    the segment pending)."""
     pm = ProjectManager(project_dir)
     if not pm.exists():
         return False
     pm.load()
-    return any(s.status != SegmentStatus.PENDING and not s.passthrough for s in pm.data.segments)
+    return any(not s.passthrough and (s.status != SegmentStatus.PENDING
+                                      or (s.translated_text or '').strip())
+               for s in pm.data.segments)
+
+
+def translation_refused(project_dir: str) -> str | None:
+    """Why translation cannot start: a PDF project whose stage is not
+    `generated` (its project.json is older than the pages); None otherwise.
+    Callers check it under the project lock (CLI start, web start and
+    retranslate)."""
+    current = stage(project_dir)
+    if current is None or current == 'generated':
+        return None
+    step = 'translate.py pdf convert' if current == 'converting' else 'translate.py pdf generate'
+    return (f'PDF 轉換改過（階段：{current}），可翻譯的 EPUB 已過期：'
+            f'先重新產生 EPUB（{step} -p 專案目錄），再開始翻譯')
+
+
+# Conversion changes running in this process: real project path -> Lock
+_changes: dict[str, threading.Lock] = {}
+_changes_guard = threading.Lock()
+
+
+def _change_lock(project_dir: str) -> threading.Lock:
+    key = os.path.realpath(project_dir)
+    with _changes_guard:
+        return _changes.setdefault(key, threading.Lock())
 
 
 class _Change:
     """A change of the conversion: the project lock held, refused once
-    translation started."""
+    translation started or while `busy()` says a translation task of the
+    project is active (the web passes its TaskManager's check; the CLI
+    needs none: a run elsewhere holds `project.lock`). A second change of
+    the project in this process is refused at once (ProjectLockedError),
+    so a long convert never blocks a request thread. `mutex` (the
+    project's in-process mutex) is held for the checks; hold it for writes
+    of state.json and project.json too (`write_state`)."""
 
-    def __init__(self, project_dir: str):
+    def __init__(self, project_dir: str, busy: Callable[[], bool] | None = None):
         self.project_dir = project_dir
         self.lock = ProjectLock(project_dir)
+        self.mutex = project_mutex(project_dir)
+        self.busy = busy
+        self.change = _change_lock(project_dir)
 
     def __enter__(self) -> tuple[WorkDir, dict]:
         read_state(self.project_dir)   # not a PDF project: no lock file is made
-        self.lock.acquire()            # raises ProjectLockedError
+        if not self.change.acquire(blocking=False):
+            raise ProjectLockedError(f'PDF 轉換正在進行另一項變更：{self.project_dir}')
         try:
-            if translation_started(self.project_dir):
-                raise ConversionLockedError(
-                    '翻譯已開始：PDF 轉換已鎖定，頁面、結構與 EPUB 都不能再改（翻譯會對不上）')
-            return work_dir(self.project_dir), read_state(self.project_dir)
+            with self.mutex:
+                if self.busy is not None and self.busy():
+                    raise ProjectLockedError(f'專案正在翻譯中：{self.project_dir}')
+                self.lock.acquire()            # raises ProjectLockedError
+                try:
+                    if translation_started(self.project_dir):
+                        raise ConversionLockedError(
+                            '翻譯已開始：PDF 轉換已鎖定，頁面、結構與 EPUB 都不能再改（翻譯會對不上）')
+                    return work_dir(self.project_dir), read_state(self.project_dir)
+                except BaseException:
+                    self.lock.release()
+                    raise
         except BaseException:
-            self.lock.release()
+            self.change.release()
             raise
+
+    def write_state(self, work: WorkDir, state: dict, **changes) -> dict:
+        with self.mutex:
+            return _write_state(work, state, **changes)
 
     def __exit__(self, *exc) -> None:
         self.lock.release()
+        self.change.release()
 
 
 def create(pdf_path: str, project_dir: str, overrides: dict | None = None) -> None:
@@ -142,44 +201,62 @@ def same_pdf(project_dir: str, pdf_path: str) -> bool:
 
 
 def convert(project_dir: str, *, redo: set[int] | frozenset = frozenset(), note: str | None = None,
-            overrides: dict | None = None, progress=lambda _msg: None, backend=None) -> pipeline.Result:
+            overrides: dict | None = None, progress=lambda _msg: None, backend=None,
+            busy: Callable[[], bool] | None = None) -> pipeline.Result:
     """Run the conversion (resume): pages missing, failed or stale, and the
     pages in `redo` (also edited/approved ones), whose rebuild gets `note`.
-    A run that completes leaves the stage `review`. Raises
+    The overrides are checked first (SettingError changes nothing); the
+    stage is `converting` while the run goes on and becomes `review` only
+    when it completes, so an interrupted run (new settings stored, pages
+    missing) cannot be generated. `busy`: see _Change. Raises
     ConversionLockedError, ProjectLockedError, PdfProjectError (a page past
-    the end, a note too long), and what pipeline.run raises (pages done are
-    kept)."""
+    the end, a note too long), SettingError, and what pipeline.run raises
+    (pages done are kept)."""
     if note is not None and len(note) > NOTE_MAX:
         raise PdfProjectError(f'說明太長（最多 {NOTE_MAX} 字元）')
-    with _Change(project_dir) as (work, state):
+    change = _Change(project_dir, busy)
+    with change as (work, state):
         if redo:
             count = page_count(work)
             if count is not None and max(redo) > count:
                 raise PdfProjectError(f'頁碼超出範圍：這本 PDF 有 {count} 頁')
-        if state['stage'] == 'generated':
-            state = _write_state(work, state, stage='review')   # the pages may change
+        merge(work.read_json('settings.json'), overrides or {})   # raises SettingError
+        state = change.write_state(work, state, stage='converting')
         notes = {p: note for p in redo} if note else None
         result = pipeline.run(work.source_pdf, work, out=work.file(BOOK_EPUB), redo=set(redo),
                               overrides=overrides, progress=progress, backend=backend, notes=notes)
-        _write_state(work, state, stage='review', problems=[list(p) for p in result.problems])
+        change.write_state(work, state, stage='review', problems=[list(p) for p in result.problems])
         return result
 
 
-def generate(project_dir: str,
-             progress=lambda _msg: None) -> tuple[pipeline.Result, project_create.Created]:
+# The translation settings a regenerated project keeps (model set, brief set)
+KEPT_SETTINGS = ('backend', 'model', 'effort', 'timeout', 'brief')
+
+
+def generate(project_dir: str, progress=lambda _msg: None,
+             busy: Callable[[], bool] | None = None) -> tuple[pipeline.Result, project_create.Created]:
     """Assemble the EPUB from the page files as they are and create the
     translation project from it (as `init`; an existing project.json and
-    source.epub are replaced, glossary.json kept, the event record set
-    aside). Refused while pages are to be converted (stage `converting`).
-    Raises ConversionLockedError, ProjectLockedError, PdfProjectError,
+    source.epub are replaced, glossary.json and the translation settings
+    (KEPT_SETTINGS) kept, the event record set aside). Refused while pages
+    are to be converted (stage `converting`). `busy`: see _Change. Raises
+    ConversionLockedError, ProjectLockedError, PdfProjectError,
     pipeline.ConversionError, EPUBError."""
-    with _Change(project_dir) as (work, state):
+    change = _Change(project_dir, busy)
+    with change as (work, state):
         if state['stage'] == 'converting':
             raise PdfProjectError('還有頁面要轉換（或書籍結構改過）：先執行轉換，再產生 EPUB')
         result = pipeline.run(work.source_pdf, work, out=work.file(BOOK_EPUB), from_step='generate',
                               progress=progress, backend=_NoCalls())
-        created = project_create.create_project(project_dir, result.epub)
-        _write_state(work, state, stage='generated', problems=[list(p) for p in result.problems])
+        with change.mutex:
+            old = ProjectManager(project_dir)
+            kept = old.load() if old.exists() else None
+            created = project_create.create_project(project_dir, result.epub)
+            if kept is not None:
+                for name in KEPT_SETTINGS:
+                    setattr(created.pm.data, name, getattr(kept, name))
+                created.pm.save()
+            _write_state(work, state, stage='generated', problems=[list(p) for p in result.problems])
         return result, created
 
 
@@ -191,7 +268,8 @@ class _NoCalls:
         raise BackendUnavailableError('generate makes no model call: convert first')
 
 
-def edit_page(project_dir: str, page: int, xhtml: str) -> dict:
+def edit_page(project_dir: str, page: int, xhtml: str,
+              busy: Callable[[], bool] | None = None) -> dict:
     """A person's XHTML for a page, through the shape gate (PageEditError);
     status `edited`, kept by later runs unless redone by name. Returns the
     page record."""
@@ -199,7 +277,8 @@ def edit_page(project_dir: str, page: int, xhtml: str) -> dict:
     problems = shape_problems(xhtml)
     if problems:
         raise PageEditError(problems)
-    with _Change(project_dir) as (work, state):
+    change = _Change(project_dir, busy)
+    with change as (work, state), change.mutex:
         record = _record(work, page)
         record.update(status='edited', xhtml=xhtml)
         work.write_page(page, record)
@@ -208,11 +287,12 @@ def edit_page(project_dir: str, page: int, xhtml: str) -> dict:
         return record
 
 
-def approve_page(project_dir: str, page: int) -> dict:
+def approve_page(project_dir: str, page: int, busy: Callable[[], bool] | None = None) -> dict:
     """A person accepts the page as it is: status `approved` (kept by later
     runs unless redone by name). A page without XHTML (failed) cannot be
     approved: redo or edit it. Returns the page record."""
-    with _Change(project_dir) as (work, _state):
+    change = _Change(project_dir, busy)
+    with change as (work, _state), change.mutex:
         record = _record(work, page)
         if record.get('status') == 'failed' and not (record.get('xhtml') or '').strip():
             raise PdfProjectError(f'第 {page} 頁沒有內容可核可：請重做或編輯')
@@ -231,13 +311,15 @@ def _record(work: WorkDir, page: int) -> dict:
 STRUCTURE_FIELDS = ('level', 'label', 'title', 'printed_page', 'pdf_page')
 
 
-def save_structure(project_dir: str, entries: list[dict]) -> dict:
+def save_structure(project_dir: str, entries: list[dict],
+                   busy: Callable[[], bool] | None = None) -> dict:
     """The book structure as a person edited it (each entry: level 1–4,
     title, label, printed_page, pdf_page or None). Every page's inputs
     digest holds the structure, so a change makes the pages stale: the
     stage goes back to `converting` (edited/approved pages are kept by the
     next run). Returns the structure written."""
-    with _Change(project_dir) as (work, state):
+    change = _Change(project_dir, busy)
+    with change as (work, state), change.mutex:
         structure = work.read_json('structure.json')
         if structure is None:
             raise PdfProjectError('書籍結構還沒有產生：先執行轉換')

@@ -269,18 +269,26 @@ projects/<name>/project.json        written by generate, as `init` does
 ```
 
 - Stage, stored in `conversion/state.json`: `converting` (pages to convert) → `review` (a
-  conversion run completed) → `generated` (generate). A page edit or a redo after generate goes
-  back to `review` (the EPUB is older than the pages); a changed structure goes back to
-  `converting` (every page's inputs digest holds the structure, so every page but edited/approved
-  ones is stale). Generate is refused in `converting`.
+  conversion run completed) → `generated` (generate). A convert (also a redo) checks its setting
+  overrides first (a refused one changes nothing), sets `converting` before the run and `review`
+  only when it completes, so a run that stopped (new settings stored, pages missing) cannot be
+  generated. A page edit after generate goes back to `review` (the EPUB is older than the
+  pages); a changed structure goes back to `converting` (every page's inputs digest holds the
+  structure, so every page but edited/approved ones is stale). Generate is refused in
+  `converting`. Translation (CLI `start`, web start and retranslate, checked under the lock;
+  `translation_refused`) is refused while the stage is not `generated`: the project.json is
+  the old book.
 - **Generate** assembles the page files as they are (`pipeline.run(from_step='generate')`, with
   a backend that refuses calls) into `conversion/book.epub`, then creates the project with the
   function shared by CLI `init` and the web `POST /api/projects` (`src/core/create.py`,
   `create_project`): an ordinary schema 2 project. Run again before translation it replaces
-  `source.epub` and `project.json`; `glossary.json` is kept and `log/events.jsonl` set aside
-  (as the web replace does), so statistics do not mix two EPUBs.
+  `source.epub` and `project.json`; `glossary.json` and the translation settings (backend,
+  model, effort, timeout, brief) are kept and `log/events.jsonl` set aside (as the web replace
+  does), so statistics do not mix two EPUBs. `init` and the web create refuse a PDF project's
+  directory.
 - **Locked once translation starts** (user decision): when any segment other than passthrough
-  code (created `translated`) is not `pending`, every conversion change (convert/redo,
+  code (created `translated`) is not `pending` or has a saved translation (a review save keeps
+  it pending), every conversion change (convert/redo,
   generate, page edit, page approve, structure edit) raises `ConversionLockedError` (CLI:
   message, exit 1; the web maps it to 409 in PR 3).
 - Operations (each holds `project.lock`, like translation runs and edits): `create`,
@@ -290,7 +298,12 @@ projects/<name>/project.json        written by generate, as `init` does
   last assembly's problems, `translation_started`), `edit_page` (through `xhtml.shape_problems`;
   status `edited`), `approve_page` (`approved`; a failed page without XHTML cannot be
   approved), `save_structure` (entries checked: level 1–4, a title, a PDF page in the book or
-  none; renumbered `e1…`; no entries → `inferred`), `generate`.
+  none; renumbered `e1…`; no entries → `inferred`), `generate`. In one process (the web
+  server, whose threads share `project.lock`) a change also holds a per-project in-process lock
+  for its whole length (a second change: `ProjectLockedError` at once, no waiting request
+  thread) and `project_mutex` for its checks and its writes of `state.json`/`project.json`;
+  every changing operation takes `busy` (a callable; PR 3 passes the TaskManager's
+  `task_active` for the project), checked under the mutex: true → `ProjectLockedError`.
 - CLI: `translate.py pdf2epub PDF --project [--review]` (creates `projects/<name>/`, or resumes
   the project made from the same PDF; default: converts, generates, ready to translate;
   `--review` stops at `review`), `translate.py pdf status -p DIR`, `translate.py pdf convert -p DIR

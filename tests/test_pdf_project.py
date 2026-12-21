@@ -402,3 +402,138 @@ def test_cli_usage_errors(cli_env, book):
     out = CliRunner().invoke(cli_env, ['pdf2epub', book, '--project', '--check-model', 'gpt-4'])
     assert out.exit_code == 2 and 'check model' in out.output
     assert not os.path.exists('projects/book')   # a refused setting leaves nothing
+
+
+# --- review round 1 ----------------------------------------------------------------
+
+def test_generate_again_keeps_the_translation_settings(converted):
+    pp.generate(converted)
+    pm = ProjectManager(converted)
+    pm.load()
+    assert pm.data.brief is None and pm.data.backend is None   # first creation: defaults
+    pm.select_model('copilot-sdk', 'gpt-6.2-sol', effort='high', timeout=600)
+    pm.set_brief('A field guide.')
+    pm.save()
+    pp.convert(converted, redo={1}, backend=FakeBackend(responder=pf.responder()))
+    pp.generate(converted)
+    pm = ProjectManager(converted)
+    pm.load()
+    assert (pm.data.backend, pm.data.model, pm.data.effort, pm.data.timeout, pm.data.brief) == \
+        ('copilot-sdk', 'gpt-6.2-sol', 'high', 600, 'A field guide.')
+    assert all(s.status == SegmentStatus.PENDING for s in pm.data.segments if not s.passthrough)
+
+
+def _web(project):
+    app = create_app(projects_dir=os.path.dirname(project))
+    app.config['TESTING'] = True
+    return app.test_client()
+
+
+def test_translation_refused_while_the_epub_is_older_than_the_pages(converted, monkeypatch):
+    from translate import cli
+    pp.generate(converted)
+    pp.edit_page(converted, 1, '<p>Edited title page.</p>')      # back to review
+    assert pp.stage(converted) == 'review'
+    out = CliRunner().invoke(cli, ['start', '-p', converted])
+    assert out.exit_code == 1 and 'pdf generate' in out.output, out.output
+    seg = next(s for s in ProjectManager(converted).load().segments if not s.passthrough)
+    with _web(converted) as client:
+        response = client.post('/api/projects/book/translate/start', json={})
+        assert response.status_code == 409 and 'pdf generate' in response.get_json()['error']
+        response = client.post(f'/api/projects/book/segments/{seg.segment_id}/retranslate')
+        assert response.status_code == 409 and 'pdf generate' in response.get_json()['error']
+    assert not pp.translation_started(converted)
+    pp.generate(converted)                                        # the conversion is not locked
+    with use_fake_backend(_echo_translator()):
+        out = CliRunner().invoke(cli, ['start', '-p', converted])
+    assert out.exit_code == 0, out.output
+
+
+def test_a_conversion_change_during_a_retranslation_drops_its_result(converted):
+    pp.generate(converted)
+    seg = next(s for s in ProjectManager(converted).load().segments if not s.passthrough)
+
+    def answer(request):
+        pp.edit_page(converted, 1, '<p>Edited meanwhile.</p>')
+        return echo_reply(request.messages[0].content)
+    with use_fake_backend(FakeBackend(responder=answer)), _web(converted) as client:
+        response = client.post(f'/api/projects/book/segments/{seg.segment_id}/retranslate')
+    assert response.status_code == 409 and 'pdf generate' in response.get_json()['error']
+    assert not pp.translation_started(converted)
+
+
+def test_migrate_on_a_generated_pdf_project_is_not_stopped_by_the_pdf_check(converted):
+    from translate import cli
+    pp.generate(converted)
+    out = CliRunner().invoke(cli, ['migrate', converted, '--dry-run'])
+    assert 'PDF 專案' not in out.output and 'schema 2' in out.output, out.output
+
+
+def test_an_interrupted_conversion_cannot_be_generated(converted):
+    from src.llm import AuthError
+    from src.pdf.calls import RunStopped
+    from src.pdf.settings import SettingError
+    settings = open(os.path.join(converted, 'conversion', 'settings.json')).read()
+    with pytest.raises(SettingError):
+        pp.convert(converted, overrides={'check_model': 'gpt-4'})
+    assert pp.stage(converted) == 'review'                        # a refused setting changes nothing
+    assert open(os.path.join(converted, 'conversion', 'settings.json')).read() == settings
+    with pytest.raises(RunStopped):
+        pp.convert(converted, redo={2}, overrides={'dpi': 150},
+                   backend=FakeBackend(responder=lambda request: AuthError('login expired')))
+    assert pp.stage(converted) == 'converting'
+    with pytest.raises(pp.PdfProjectError, match='還有頁面要轉換'):
+        pp.generate(converted)
+    pp.convert(converted, backend=FakeBackend(responder=pf.responder()))
+    assert pp.stage(converted) == 'review'
+
+
+def test_a_saved_translation_on_a_pending_segment_counts_as_started(converted):
+    pp.generate(converted)
+    pm = ProjectManager(converted)
+    pm.load()
+    seg = next(s for s in pm.data.segments if not s.passthrough)
+    pm.update_translation(seg.segment_id, '<p>手動譯文</p>')     # a review save: still pending
+    pm.save()
+    assert ProjectManager(converted).load().segments[pm.data.segments.index(seg)].status == SegmentStatus.PENDING
+    assert pp.translation_started(converted)
+    with pytest.raises(pp.ConversionLockedError):
+        pp.generate(converted)
+
+
+def test_init_and_web_create_refuse_a_pdf_project_directory(converted, tmp_path, monkeypatch):
+    from translate import cli
+    epub = str(tmp_path / 'book.epub')
+    with open(os.path.join(converted, 'conversion', 'book.epub'), 'rb') as a, open(epub, 'wb') as b:
+        b.write(a.read())
+    monkeypatch.chdir(tmp_path)
+    out = CliRunner().invoke(cli, ['init', epub])
+    assert out.exit_code == 1 and 'PDF 專案已存在' in out.output
+    with _web(converted) as client:
+        response = client.post('/api/projects', json={'epub_path': epub, 'project_name': 'book'})
+    assert response.status_code == 409 and 'PDF' in response.get_json()['error']
+    assert not ProjectManager(converted).exists() and pp.stage(converted) == 'review'
+
+
+def test_one_conversion_change_at_a_time_in_one_process(converted):
+    from src.core.project import project_mutex
+    seen = []
+
+    def answer(request):
+        try:
+            pp.approve_page(converted, 3)
+        except ProjectLockedError as e:
+            seen.append(str(e))
+        return pf.responder()(request)
+    pp.convert(converted, redo={2}, backend=FakeBackend(responder=answer))
+    assert seen and all('另一項變更' in m for m in seen)
+    # busy (a translation task of the web): refused, checked under the project mutex
+    owned = []
+
+    def busy():
+        owned.append(project_mutex(converted)._is_owned())
+        return True
+    with pytest.raises(ProjectLockedError, match='翻譯中'):
+        pp.edit_page(converted, 1, '<p>x</p>', busy=busy)
+    assert owned == [True]
+    assert pp.approve_page(converted, 1, busy=lambda: False)['status'] == 'approved'   # released
