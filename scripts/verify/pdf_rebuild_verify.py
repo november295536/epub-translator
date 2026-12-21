@@ -80,7 +80,7 @@ Rules:
 - Leave out the running header, the page number and any page footer.
 - Keep the printed words exactly: do not add, drop, reword, translate, correct or complete text (keep the author's misspellings). A paragraph cut off at the page end stays cut off.
 - Join a word hyphenated at a line end in prose.
-- Italic and bold as printed: <em>, <strong>. Heading levels: h1 chapter title, h2 section, h3 subsection.
+- Italic and bold as printed: <em>, <strong>. Heading levels: from the BOOK STRUCTURE when given, else h1 chapter title, h2 section, h3 subsection.
 - Code: one <pre><code> per code block, one printed line per line, characters and indentation exactly as printed. The print layout wrapped long lines: a continuation (indented under the line it continues) is joined back onto that line (no hyphen added at the break; a hyphen the layout inserted is dropped). Program output printed in the code stays on its own lines.
 - A chart or drawing: <figure><img alt=""/><figcaption>its caption</figcaption></figure>; do not write out text inside the chart.
 - A table: one <tr> per printed row, one cell per column, header cells as <th>.
@@ -93,8 +93,17 @@ HINT_OCR = ('- OCR: a machine reading of the image (from the extractor below). I
 HINT_DOCLING = ('- DOCLING: the blocks an extractor found on the page, as HTML. Block types are usually right; code blocks '
                 'lost their line breaks; headings are all h2.')
 
+HINT_SCAN_LAYER = ('- SCANNER OCR LAYER: the invisible text the scanner added, one line per line: `x y size font | text`. '
+                   'A machine reading, so it may be wrong anywhere; it is a second reading next to the one below.')
+HINT_STRUCTURE = ('- BOOK STRUCTURE: the headings of the book, decided once for the whole book from its contents pages: '
+                  'title, level (1 part, 2 chapter, 3 section, 4 subsection) and printed page. THIS PAGE gives the PDF '
+                  'page and its printed page number. A heading on this page that is in the structure takes exactly that '
+                  'level (h1 for level 1 ... h4 for level 4); the chapter number or label printed with a chapter title is '
+                  'part of the same heading. A heading not in the structure (a level below the contents) is one level '
+                  'below the nearest heading above it.')
+
 CHECK = """You check a rebuilt book page against the PAGE IMAGE.
-Below: the hints the rebuild had, then the REBUILT XHTML. The rebuild was asked to: leave out running headers, page numbers and footers; keep every printed word exactly (no corrections); join prose words hyphenated at line ends; join print-wrapped code lines back; put charts in <figure> without their inner text; use h1/h2/h3 for chapter/section/subsection.
+Below: the hints the rebuild had, then the REBUILT XHTML. The rebuild was asked to: leave out running headers, page numbers and footers; keep every printed word exactly (no corrections); join prose words hyphenated at line ends; join print-wrapped code lines back; put charts in <figure> without their inner text; use the heading levels of the BOOK STRUCTURE when given (else h1/h2/h3 for chapter/section/subsection).
 {hints}
 Read the image line by line and list EVERY place where the XHTML differs from what is printed, judged by those rules: a wrong, missing or extra character, word, digit or symbol (code above all), a missing or extra line, sentence or block, wrong reading order, wrong structure (table cells, list, heading level, code block, figure), italic/bold lost or added.
 Do not report differences the rules ask for. Report only what you can see in the image.
@@ -114,14 +123,21 @@ def page_png(pdf: str, page: int, dpi: int, tmp: str) -> bytes:
         return fh.read()
 
 
-def hints_for(case: dict) -> str:
+def hints_for(case: dict) -> tuple[str, str]:
     parts = []
-    if case['layer']:
+    if case['layer'] and not case.get('scanned'):
         parts += [HINT_LAYER, HINT_DOCLING]
         body = f'TEXT LAYER:\n{case["layer"]}\n\nDOCLING:\n{case["docling"]}'
+    elif case['layer']:
+        parts += [HINT_SCAN_LAYER, HINT_OCR, HINT_DOCLING.replace('blocks an extractor', 'blocks the OCR extractor')]
+        body = f'SCANNER OCR LAYER:\n{case["layer"]}\n\nOCR / DOCLING:\n{case["docling"]}'
     else:
         parts += [HINT_OCR, HINT_DOCLING.replace('blocks an extractor', 'blocks the OCR extractor')]
         body = f'OCR / DOCLING:\n{case["docling"]}'
+    if case.get('structure'):
+        parts.append(HINT_STRUCTURE)
+        body = (f'BOOK STRUCTURE:\n{json.dumps(case["structure"], ensure_ascii=False)}\n'
+                f'THIS PAGE: {case["page_label"]}\n\n' + body)
     return '\n'.join(parts), body
 
 
@@ -218,6 +234,57 @@ def plant(xhtml: str, seed: str) -> tuple[str, list[dict]]:
     return out, planted
 
 
+SHORT = ('not', 'no', 'never', 'only', 'all', 'more')
+
+
+def plant_subtle(xhtml: str, seed: str) -> tuple[str, list[dict]]:
+    """Up to five small errors in prose text: a punctuation mark, the case of a
+    word, a look-alike letter pair, a short meaning word dropped, a digit."""
+    rnd = random.Random(seed + 'subtle')
+    planted, edits = [], []
+    spans = [(m.start(1), m.group(1)) for m in re.finditer(r'<(?:p|li|td)>(.*?)</(?:p|li|td)>', xhtml, re.S)]
+
+    def free(a, b):
+        return not any(a < e and b > s for s, e, _ in edits)
+
+    def pick(pattern, flags=0):
+        found = [(base + m.start(), m) for base, text in spans for m in re.finditer(pattern, text, flags)
+                 if free(base + m.start(), base + m.end())]
+        return rnd.choice(found) if found else (None, None)
+
+    pos, m = pick(r'([a-z]{3,}),( [a-z]{3,})')
+    if m:
+        edits.append((pos, pos + len(m.group(0)), m.group(1) + m.group(2)))
+        planted.append({'kind': 'comma_dropped', 'mark': m.group(1).lower()})
+    pos, m = pick(r'(?<=[a-z] )([a-z]{5,})(?= [a-z])')
+    if m:
+        w = m.group(1)
+        edits.append((pos, pos + len(w), w[0].upper() + w[1:]))
+        planted.append({'kind': 'case', 'mark': w[0].upper() + w[1:]})
+    pos, m = pick(r'\b[a-z]*m[a-z]*\b')
+    if m and len(m.group(0)) >= 4:
+        w = m.group(0)
+        new = w.replace('m', 'rn', 1)
+        edits.append((pos, pos + len(w), new))
+        planted.append({'kind': 'lookalike', 'mark': new.lower()})
+    pos, m = pick(r'\b(' + '|'.join(SHORT) + r') ')
+    if m:
+        edits.append((pos, pos + len(m.group(0)), ''))
+        after = re.findall(r'[A-Za-z]{3,}', xhtml[pos + len(m.group(0)):pos + len(m.group(0)) + 40])[:2]
+        planted.append({'kind': 'short_word_dropped', 'mark': m.group(1).lower(), 'context': [a.lower() for a in after]})
+    pos, m = pick(r'(?<![\w.,])\d{2,}(?![\w])')
+    if m:
+        n = m.group(0)
+        k = rnd.randrange(len(n))
+        new = n[:k] + str((int(n[k]) + rnd.randrange(1, 9)) % 10) + n[k + 1:]
+        edits.append((pos, pos + len(n), new))
+        planted.append({'kind': 'digit', 'mark': new})
+    out = xhtml
+    for a, b, new in sorted(edits, reverse=True):
+        out = out[:a] + new + out[b:]
+    return out, planted
+
+
 def caught(planted: list[dict], issues: list[dict]) -> tuple[list[bool], int]:
     texts = [' '.join(str(i.get(k, '')) for k in ('found', 'expected', 'where')) for i in issues]
     used = set()
@@ -225,7 +292,15 @@ def caught(planted: list[dict], issues: list[dict]) -> tuple[list[bool], int]:
     for p in planted:
         hit = False
         for n, t in enumerate(texts):
-            if p['kind'] == 'drop':
+            low = t.lower()
+            if p['kind'] == 'short_word_dropped':
+                ok = p['mark'] in low.split() and any(c in low for c in p.get('context', [])) or \
+                    re.search(r'\b' + p['mark'] + r'\b', str(issues[n].get('expected', '')).lower()) is not None
+            elif p['kind'] in ('comma_dropped', 'lookalike'):
+                ok = p['mark'] in low
+            elif p['kind'] == 'case':
+                ok = p['mark'] in t
+            elif p['kind'] == 'drop':
                 ok = sum(w in t.lower() for w in p['mark']) >= 3
             elif p['kind'] == 'code_case':
                 ok = p['mark'] in str(issues[n].get('found', '')) or p['mark'] in t
@@ -278,7 +353,7 @@ def run_case(case: dict, args, backend) -> dict:
     result['final'] = rt.score_output(case['ref'], final)
     saved = {'rebuilt': rebuilt, 'check': check_reply, 'final': final}
     if case['plant']:
-        bad, planted = plant(final, case['key'])
+        bad, planted = (plant_subtle if args.plant == 'subtle' else plant)(final, case['key'])
         p_issues, p_reply = check_call(backend, args, case, bad, log)
         saved.update(planted_xhtml=bad, planted=planted, planted_check=p_reply)
         if p_issues is not None:
@@ -305,6 +380,8 @@ def main(argv=None) -> int:
     ap.add_argument('--timeout', type=float, default=900)
     ap.add_argument('--workers', type=int, default=6)
     ap.add_argument('--plant-all', action='store_true')
+    ap.add_argument('--plant', choices=['obvious', 'subtle'], default='obvious')
+    ap.add_argument('--structure', help='BOOK STRUCTURE JSON from pdf_book_structure.py: {"entries": [...], "offset": N}')
     ap.add_argument('--out')
     ap.add_argument('--json')
     args = ap.parse_args(argv)
@@ -317,6 +394,7 @@ def main(argv=None) -> int:
     if args.out:
         os.makedirs(args.out, exist_ok=True)
     tmp = tempfile.mkdtemp(prefix='rebuild-')
+    structure = json.load(open(args.structure)) if args.structure else None
     cases, pages = [], {}
     for spec in args.page:
         name, _, n = spec.partition(':')
@@ -327,7 +405,14 @@ def main(argv=None) -> int:
         dl = rt.docling_page_html(d['docling'], n)
         pages[spec] = {'ref_words': sum(ref['words'].values()), 'text_layer': bool(layer),
                        'truth_from_other_pdf': bool(d['truth']), 'docling': rt.score_output(ref, dl)}
+        src_page = (d['testset'].get('order') or [None] * n)[n - 1]
+        label = None
+        if structure and src_page:
+            printed = src_page - structure['offset']
+            label = f'PDF page {src_page} of the book, printed page {printed if printed > 0 else "(front matter)"}'
         cases.append({'key': f'{name}{n}', 'page': spec, 'ref': ref, 'layer': layer, 'docling': dl,
+                      'scanned': bool(d['testset'].get('scanned')), 'structure': structure and structure['entries'],
+                      'page_label': label,
                       'png': page_png(d['pdf'], n, args.dpi, tmp),
                       'plant': args.plant_all or (bool(layer) and not d['truth'])})
     from src.llm.copilot_sdk import CopilotSDK
@@ -342,7 +427,7 @@ def main(argv=None) -> int:
             print(f'done {c["key"]}', file=sys.stderr)
     time.sleep(2)
     report = {'settings': {k: getattr(args, k) for k in ('rebuild_model', 'rebuild_effort', 'check_model',
-                                                         'check_effort', 'dpi')},
+                                                         'check_effort', 'dpi', 'plant', 'structure')},
               'pages': pages, 'results': dict(sorted(results.items())),
               'sessions_before': before, 'sessions_after': rt.session_counts()}
     print(json.dumps(report, indent=1))

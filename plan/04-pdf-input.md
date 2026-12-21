@@ -595,3 +595,51 @@ Limits: a clean 200 dpi render is far easier than a real scan (noise, skew, 500 
 paper); the planted errors are single, obvious edits (a subtle one such as a changed
 punctuation mark or a letter case in prose was not planted); one run; one book. The real scan
 (book B) has no answer key; its check needs a manual reading of the reported issues.
+
+## 12. Real scan (book B) with a book structure first, subtle planted errors
+
+**Book structure, decided once** (`scripts/verify/pdf_book_structure.py`): book B has no
+outline, so its 4 contents pages (images, plus their OCR layer marked "may be wrong") went to
+`claude-opus-5.5` high for a JSON list of entries (level, label, title, printed page), checked
+by `gpt-6.2-sol` high against the images, fixed once. Result: 117 entries (2 parts, 25
+chapters and front/back matter items, 90 sections). The check reported 9 issues, all real:
+7 titles with straight quotes where the contents prints curly ones, 2 sections at chapter
+level; the fix applied them. The printed-to-PDF page offset (+16) was found by searching the
+OCR text of the pages for entry titles (40 votes; the other candidates come from running
+headers) and agrees with both chapter starts in the test pages. 3 calls, 47k tokens in, 10k
+out. Checked by hand against the contents page images: levels and page numbers right.
+
+**Pages**: book B's 7 test pages (contents page, two chapter starts, a two-page paragraph,
+two chart pages), same rebuild/check/fix as section 11, plus the structure and "this page =
+PDF page N, printed page P" in both prompts. Hints: the scanner's OCR layer and Docling's OCR,
+both marked "may be wrong". Then **subtle** errors planted into every final page: a comma
+dropped, a mid-sentence word capitalised, `m` written as `rn` (look-alike), a short meaning
+word dropped (`not`, `no`, `never`, `only`, `all`, `more`), a digit changed.
+
+| | Docling OCR | rebuild | after fix |
+|---|---|---|---|
+| words not in / missing from the scanner's OCR (7 pages) | 84 / 40 | 9 / 74 | 9 / 74 |
+
+- **No rebuild text error found.** Every difference from the scanner's OCR was read against
+  the page image by hand: the 9 "extra" words are corrections of the OCR (a capital I read as
+  `1`, a smudged word, two run-together pairs split, a possessive) and footnote markers now in
+  `<sup>`; the "missing" words are the charts' inner text (48 and 19 on the chart pages, kept
+  in the figure by the rules) plus the OCR's own run-together forms.
+- **Headings follow the structure on every page**: both chapter starts h2 with the chapter
+  number inside the heading, all sections h3 (in capitals as printed; the structure has them in
+  title case: which form the EPUB shows is a design decision).
+- **The check on the real rebuilds** reported 18 issues: straight quotes where the page has
+  curly ones on one page (9, real; fixed), chapter numbers printed bold (8, real, cosmetic),
+  nothing else.
+- **Planted subtle errors: 26 of 27 caught, 0 other issues.** Caught: 6/6 commas, 6/6
+  capitals, 6/6 look-alikes, 5/5 digits, 3/4 dropped short words. **Missed: a dropped `not`**
+  on one page, the most dangerous kind (it reverses a sentence). The same check call found the
+  other four errors planted on that page.
+- Tokens (7 pages, including the planted check): rebuild+fix 122k in / 10k out (11 calls),
+  check 120k in / 5k out (14 calls); `~/.copilot` unchanged (440; 46 / 38).
+
+**Consequence for the design**: a single model check can miss a dropped word. Cheap and
+general remedy: compute the word difference between the rebuild and the OCR / text-layer
+readings (no rule table: only the list) and hand it to the check call as "these words are in
+a reading but not in the rebuild (or the reverse): confirm each against the image". The
+dropped `not` is in the OCR layer, so it would be on that list. Not yet measured.
