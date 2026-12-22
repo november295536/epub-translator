@@ -251,7 +251,7 @@ class El {
 }
 const part = {};
 for (const sel of ['.save-state', '.segment-status', '.btn-approve', '.btn-retranslate',
-                   '.segment-issues', '.glossary-notice', '.segment-actions']) part[sel] = new El();
+                   '.segment-issues', '.glossary-notice', '.segment-actions', '.translation iframe']) part[sel] = new El();
 part['.segment-status'].className = `segment-status status-${status}`;
 const seg = Object.assign(new El(), {parts: part, dataset: {chapter: 'c1'}});
 const textarea = Object.assign(new El(), {value: 'OLD', dataset: {id: 's1'}, readOnly: false});
@@ -291,6 +291,7 @@ const act = {
     retranslate() { retranslateSegment('s1'); },
     show(data) { showIssues('s1', data); },
     noConfirm() { confirmAnswer = false; },
+    openPreview() { part['.translation iframe'].offsetParent = seg; },
     async answer([status, body]) {
         const {resolve, reject} = waiting.shift();
         if (status === 0) reject(new TypeError('offline'));
@@ -319,7 +320,8 @@ const act = {
             issuesHidden: part['.segment-issues'].hidden, notice: !part['.glossary-notice'].hidden,
             count: String(count.textContent), countClass: count.className, rail: detail.textContent, railClass: rail.className,
             chapter: chapter.textContent, chapterHidden: chapter.hidden,
-            location: window.location.href, confirms: confirms.length});
+            location: window.location.href, confirms: confirms.length,
+            preview: part['.translation iframe'].srcdoc || ''});
     },
 };
 (async () => {
@@ -442,6 +444,21 @@ def test_empty_text_is_not_approved(review):
     seen, = review(('type', '  '), 'approve', 'look')
     assert seen['sent'] == [] and seen['state'] == '沒有譯文可以通過'
     assert seen['timers'] == [1000]
+
+
+def test_emptied_text_leaves_the_stored_translation(review):
+    empty, saved = review(('type', ' '), 'blur', 'look', ('type', 'NEW'), 'timers', ('answer', [200, OK]), 'look')
+    assert empty['sent'] == [] and empty['unsaved'] and empty['error']
+    assert empty['state'] == '空白不會儲存，原來的譯文還在'
+    assert [s[1]['text'] for s in saved['sent']] == ['NEW'] and saved['state'] == '已儲存'
+
+
+def test_open_preview_shows_the_new_translation(review):
+    fresh = ('answer', [200, {**OK, 'translated_text': 'FRESH'}])
+    opened, = review('openPreview', 'retranslate', fresh, 'look')
+    assert 'FRESH' in opened['preview']
+    closed, = review('retranslate', fresh, 'look')
+    assert closed['preview'] == ''
 
 
 def test_retranslation_saves_first(review):

@@ -163,6 +163,12 @@ async function saveText(editor, leaving) {
         return true;
     }
     if (text === editor.refused) return false;
+    if (!text.trim() && editor.stored.trim()) {
+        // cut to be written anew: the stored translation stays until there is a new text
+        editor.saveFailed = true;
+        showState(editor, '空白不會儲存，原來的譯文還在', true);
+        return false;
+    }
     showState(editor, '儲存中');
     const answer = await postSegment(editor, '', { text }, leaving);
     if (answer.ok) {
@@ -245,6 +251,8 @@ async function retranslateSegment(segId) {
                 editor.saveFailed = false;
                 showStatus(editor, 'translated');
                 showState(editor, '已重新翻譯');
+                const preview = segmentPart(editor, '.translation iframe');
+                if (preview.offsetParent) showPreview(preview, editor.textarea.value);  // open: not the old text
             } else {
                 const why = answer.data.auth_error ? answer.data.error || authHint : reason(answer);
                 showState(editor, `重新翻譯沒有成功，譯文沒有變：${why}`, true);

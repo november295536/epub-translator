@@ -8543,4 +8543,35 @@ REAL calls.
 - A standalone `pdf2epub --work` pointed at a project's `conversion/` bypasses the project's
   stage and lock.
 - A redo whose rebuild fails loses its note.
-- A password-protected PDF is accepted at creation and fails at conversion.
+
+## Web conversion and redesign (2.4.0)
+
+Final code of the PR (three review rounds; the three small fixes after round 3 are covered by
+tests), the web UI driven in Chrome on a local server. REAL calls (defaults as in 2.2.0;
+translation `copilot-sdk` / `claude-sonnet-5.5`). Samples cut from the two test books.
+
+| step | result |
+|---|---|
+| upload a 16-page text PDF, start | 16 pages (15 ok, 1 blank); the page grid follows live |
+| pause at 15 / 16, continue | finished pages kept, the last one converted |
+| redo a page with a note | rebuilt, the note in the page record |
+| edit a page: broken markup, then valid | refused with the text kept in the editor; then saved (`edited`) |
+| generate and start translation | 19 / 19 segments, 0 failed; conversion pages read-only |
+| review: type, wait; break a tag; approve | saved by itself (status unchanged); refused; approved (`reviewed`) |
+| export (bilingual-horizontal) | 19 translated, 0 kept in English; EPUBCheck 0 errors, 0 warnings |
+| 6-page PDF, "translate straight to the end" | converted, generated and translated (15 / 15) without a click |
+| scanned book, pages 20-32 of 308 | paused during layout analysis (takes effect when that step ends), server restarted, continued: contents pages found by the model, 117 headings, 13 ok; 33 calls, 513k tokens in / 36k out |
+| page range past the end (`900-910` of 308) | refused at creation, nothing stored |
+
+- Copilot session folders: 439 before, 439 after. No traceback in the server log.
+
+### Known limits (accepted in review)
+
+- Changing a conversion model converts the finished pages again (edited and approved ones stay).
+- Redoing one page while a book is paused also continues the pages still missing.
+- Starting translation from the translation page after "generate only" does not ask again about
+  failed pages (generating does).
+- A translation typed for a segment not yet translated is replaced by a later translation run,
+  as before.
+- A pause while another book's layout is analysed takes effect when that analysis ends.
+- The last second of typing can be lost when the tab is closed while a save is in flight.

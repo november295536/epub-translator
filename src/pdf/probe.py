@@ -31,6 +31,16 @@ def open_pdf(path: str):
     return pymupdf.open(path)
 
 
+@serialized
+def count_pages(path: str) -> int | None:
+    """The page count of a PDF; None when it needs a password."""
+    doc = open_pdf(path)
+    try:
+        return None if doc.needs_pass else doc.page_count
+    finally:
+        doc.close()
+
+
 def page_type(page) -> str:
     """`text`, `ocr_layer` or `image` (plan/05-pdf2epub.md section 3.1)."""
     if not page.get_text().strip():

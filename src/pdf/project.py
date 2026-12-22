@@ -38,7 +38,7 @@ from src.core.project import (ProjectData, ProjectLock, ProjectLockedError, Proj
                               call_settings, project_mutex, sha256_file)
 from src.pdf import pipeline
 from src.pdf.pages import page_status
-from src.pdf.probe import open_pdf
+from src.pdf.probe import count_pages
 from src.pdf.settings import BACKEND, SettingError, merge
 from src.pdf.workdir import WorkDir
 from src.pdf.xhtml import clean_reply, shape_problems
@@ -208,10 +208,8 @@ def create(pdf_path: str, project_dir: str, overrides: dict | None = None,
         raise PdfProjectError(f'專案已存在：{project_dir}')
     settings = merge(None, overrides or {})
     chosen = _choice(_translation_data(project_dir, translation)) if translation else None
-    doc = open_pdf(pdf_path)   # not a PDF: raises before anything is written
-    locked, count = doc.needs_pass, 0 if doc.needs_pass else doc.page_count
-    doc.close()
-    if locked:
+    count = count_pages(pdf_path)   # not a PDF: raises before anything is written
+    if count is None:
         raise PdfProjectError('PDF 有密碼保護，無法讀取')
     _check_ranges(settings, count)
     os.makedirs(project_dir, exist_ok=True)
@@ -289,9 +287,7 @@ def _check_convert(work: WorkDir, redo, note: str | None, overrides: dict | None
     merge(work.read_json('settings.json'), overrides or {})   # raises SettingError
     if any(isinstance((overrides or {}).get(key), list) for key in RANGES):
         if count is None:   # not probed yet
-            doc = open_pdf(work.source_pdf)
-            count = doc.page_count
-            doc.close()
+            count = count_pages(work.source_pdf)
         _check_ranges(overrides, count)
 
 
