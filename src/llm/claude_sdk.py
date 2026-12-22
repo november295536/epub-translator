@@ -71,6 +71,11 @@ MODELS = [
 # within 5 s (its own exit) + 5 s (SIGTERM) + 5 s (SIGKILL)
 EXIT_WAIT_SECONDS = 16
 
+# Claude Code's own retries of a request (by default many, with long waits):
+# few, so that a limit or an outage reaches the run, which knows how to wait,
+# before the request's timeout
+PROGRAM_RETRIES = '2'
+
 # Variables a surrounding Claude Code session sets for its own children: a
 # call must not take over its session, effort or limits
 ENV_REMOVED = ('CLAUDECODE', 'CLAUDE_EFFORT', 'CLAUDE_PID')
@@ -121,6 +126,7 @@ def call_options(request: LLMRequest) -> dict:
         cwd=tempfile.gettempdir(),
         # Else a transcript of the call stays under the Claude config directory
         extra_args={'no-session-persistence': None},
+        env={'CLAUDE_CODE_MAX_RETRIES': PROGRAM_RETRIES},
     )
     if request.effort:
         options['effort'] = request.effort
@@ -152,7 +158,8 @@ class _Outcome:
         self.code = None          # of the API error (AssistantMessage.error)
         self.error_text = []
         self.stops = set()        # stop reasons
-        self.resets_at = None     # of a rejected usage limit
+        self.limited = False      # a usage limit was reached
+        self.resets_at = None     # when it ends, if known
         self.result = None
 
     def add(self, message) -> None:
@@ -168,6 +175,7 @@ class _Outcome:
         elif isinstance(message, sdk.RateLimitEvent):
             info = message.rate_limit_info
             if info.status == 'rejected':
+                self.limited = True
                 self.resets_at = info.resets_at
         elif isinstance(message, sdk.ResultMessage):
             self.result = message
@@ -197,7 +205,8 @@ class _Outcome:
         detail = f'claude SDK: {full[:ERROR_CHARS] or "no result"}'
         status = result.api_error_status if result else None
         code = self.code
-        if code == 'rate_limit' or status == 429:
+        # A reached limit may be told by the event alone (no code on the message)
+        if code == 'rate_limit' or status == 429 or (self.limited and code in (None, 'unknown')):
             wait = self.resets_at - time.time() if self.resets_at else None
             return RateLimitError(detail, retry_after=wait if wait and wait > 0 else None)
         if code in ('authentication_failed', 'oauth_org_not_allowed') or status == 401:

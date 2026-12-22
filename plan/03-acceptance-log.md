@@ -8653,3 +8653,20 @@ REAL calls with invented text. Single runs: an indication, not a benchmark.
   level. They are mapped from the SDK's types and covered with a stub only.
 - The higher levels reach the model on `haiku` (output tokens grow); for `sonnet` and `opus`
   only `max` was called, and it was accepted.
+
+### Acceptance of the pull request
+
+REAL calls, Claude subscription login, no API key.
+
+- Pages 20-32 of the scanned test book with Claude for both roles (rebuild `opus` high, check
+  `sonnet` high): 13 ok in 48 s, 26 calls, 445k tokens in / 18k out; the words of every page equal
+  those of the earlier Copilot conversion. The check reported nothing; how well it finds a planted
+  error was not measured.
+- Web translation of a 14-segment book with `sonnet`: paused with 4 calls in flight (answered in
+  0.03 s, no process left 7 s later), resumed, 14 / 14 at the first attempt; tokens in the stats.
+- No session file under the Claude configuration directory afterwards.
+- Review: one round of three models; a usage limit told only by the SDK's event now pauses the run,
+  and the program's own retries are cut to 2 so that a limit is seen before the timeout.
+
+Known limits: an outage longer than the retries of a segment marks it failed (retry later), as with
+Copilot; `ANTHROPIC_BASE_URL` and `ANTHROPIC_DEFAULT_*_MODEL` of the user's shell apply.

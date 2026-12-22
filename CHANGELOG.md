@@ -14,7 +14,8 @@ Newest first. Each pull request that changes `src/`, `translate.py` or
   unless another model is chosen), in the web and with `--rebuild-provider` /
   `--check-provider`.
 - Claude calls report their tokens, and a usage limit its reset time, which the
-  automatic pause waits for (at most an hour at a time). Errors are told apart by
+  automatic pause waits for (at most an hour at a time). The program's own retries
+  are cut to 2, so a limit pauses the run instead of ending in timeouts. Errors are told apart by
   the SDK's codes, no longer by searching the output. Book text goes to the
   program over stdin, no longer in its arguments.
 - Every `CLAUDE_CODE_*` variable except `CLAUDE_CODE_OAUTH_TOKEN` is ignored

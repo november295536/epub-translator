@@ -160,7 +160,8 @@ def test_options(stream):
     assert options == {
         'model': 'opus', 'effort': 'max', 'system_prompt': SYSTEM_PROMPT, 'tools': [],
         'setting_sources': [], 'strict_mcp_config': True, 'verbatim_prompts': True,
-        'cwd': tempfile.gettempdir(), 'extra_args': {'no-session-persistence': None}}
+        'cwd': tempfile.gettempdir(), 'extra_args': {'no-session-persistence': None},
+        'env': {'CLAUDE_CODE_MAX_RETRIES': '2'}}
     call(_req(model=''))
     assert stream.calls[1]['options']['model'] == 'sonnet' and 'effort' not in stream.calls[1]['options']
 
@@ -249,6 +250,16 @@ def test_error_codes(stream, code, kind, ending):
 def test_error_after_a_part_of_the_reply(stream):
     stream.messages = [said('PART'), said(ERROR_TEXT, error='server_error'), result(is_error=True)]
     assert type(failure()) is TransientError
+
+
+@pytest.mark.parametrize('code', [None, 'unknown'])
+def test_a_reached_limit_told_by_the_event_alone(stream, code):
+    stream.messages = [limit('rejected', int(time.time()) + 600), said(ERROR_TEXT, error=code),
+                       result(is_error=True), sdk.ResultError('failed')]
+    error = failure()
+    assert isinstance(error, RateLimitError) and error.retry_after > 590
+    stream.messages[0] = limit('allowed_warning')
+    assert isinstance(failure(), TransientError)
 
 
 @pytest.mark.parametrize('status, kind', [(401, AuthError), (429, RateLimitError), (529, TransientError)])
