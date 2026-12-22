@@ -8608,3 +8608,34 @@ a benchmark.
 - Defaults: PDF rebuild `claude-opus-5.6` high, check `gpt-6.2-sol` high (unchanged). The
   translation default `gpt-6.2-sol` is the user's choice, not a result of this comparison.
 - Copilot session folders: 439 before, 439 after.
+
+## Claude SDK (2.6.0)
+
+2026-12-22, `claude-agent-sdk` 0.2.201 with its bundled program 2.1.354, a subscription login,
+REAL calls with invented text. Single runs: an indication, not a benchmark.
+`scripts/verify/claude_sdk_check.py` (15 calls, `haiku` unless named): PASS.
+
+| step | result | seconds | tokens in / out |
+|---|---|---|---|
+| unknown model | `BackendUnavailableError`, no reply | 6.7 | - |
+| generated PNG, `sonnet` max | read correctly, answered by `claude-sonnet-5-6` | 2.5 | 802 / 110 |
+| generated PNG, `opus` max | read correctly, answered by `claude-opus-5-6` | 2.3 | 798 / 24 |
+| generated PNG, `haiku` max | read correctly, answered by `claude-haiku-5-5` | 2.5 | 800 / 147 |
+| effort low / medium / high | translated | 1.9 / 1.9 / 2.5 | 736 / 20, 21, 20 |
+| effort xhigh / max | translated | 3.2 / 7.4 | 736 / 239, 1272 |
+| three calls at the same time | all answered, overlapping | 1.9 to 2.1 | 737 / 18 to 21 |
+| cancel 3 s into a long reply | returned within 1 s; process gone 5.7 s later | 3.1 | - |
+| timeout of 4 s | returned at 4.0 s; process gone 5.6 s later | 4.0 | - |
+| a call running at exit | ended by the exit hook in 5.6 s | - | - |
+| left at the end | no process, no session folder, no file | - | - |
+
+- About 700 of the input tokens are the program's own, whatever the prompt.
+- Three more calls: a 9.6 MB PNG (1600 x 2000, noise) was accepted (4862 tokens in); a prompt
+  that is only `/cost` was answered as text, not run as a command; an invalid
+  `ANTHROPIC_API_KEY` gave `AuthError` with the login hint.
+- PDF conversion of a generated 2-page book (images, invented text) with `claude` / `opus` low
+  for both roles: 2 pages ok, 4 calls of 2.7 to 5.7 s, 28k tokens in.
+- Not observed: rate limit, billing error, refusal, truncated reply, overload, a refused effort
+  level. They are mapped from the SDK's types and covered with a stub only.
+- The higher levels reach the model on `haiku` (output tokens grow); for `sonnet` and `opus`
+  only `max` was called, and it was accepted.

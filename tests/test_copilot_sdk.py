@@ -18,7 +18,7 @@ from src.llm.base import (
     AuthError, BackendUnavailableError, CancelledError, LLMRequest, Message, RateLimitError,
     RefusalError, TransientError,
 )
-from src.llm.cli import SYSTEM_PROMPT
+from src.llm.common import SYSTEM_PROMPT
 from src.llm.copilot_models import AUTH_HINT, DEFAULT_MODEL, EFFORT_REJECTED_MESSAGE, MODELS
 from src.llm.copilot_sdk import CopilotSDK
 

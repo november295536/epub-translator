@@ -1,5 +1,5 @@
 """Phase 7 part A: runtime control (cancel, run-level errors, debounced
-saves), the second backend (CopilotCLI) and the backend contract."""
+saves) and the choice of the provider."""
 
 import json
 import os
@@ -22,13 +22,11 @@ from src.core.translator import (
     TRANSIENT_BACKOFF_SECONDS, TranslationEngine, translate_segment, wait_or_cancel,
 )
 from src.llm import (
-    AuthError, BackendUnavailableError, CancelledError, LLMError, LLMRequest, LLMResponse,
-    Message, RateLimitError, RefusalError, TransientError,
+    AuthError, BackendUnavailableError, CancelledError, LLMError,
+    RateLimitError, RefusalError, TransientError,
 )
 from src.llm.copilot_sdk import CopilotSDK
-from src.llm.claude_cli import ClaudeCLI
-from src.llm.cli import CLIBackend, ProcessResult
-from src.llm.cli import run_process as real_run_process
+from src.llm.claude_sdk import ClaudeSDK
 from src.llm.fake import FakeBackend
 from src.web import tasks as tasks_module
 from src.web.tasks import TaskManager
@@ -60,18 +58,6 @@ def _wait(predicate, timeout=20):
     while not predicate():
         assert time.monotonic() < deadline, 'timed out waiting'
         time.sleep(0.01)
-
-
-def _gone(pid, wait=10):
-    """True when pid is no process within `wait` s (killed and reaped)."""
-    deadline = time.monotonic() + wait
-    while time.monotonic() < deadline:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return True
-        time.sleep(0.02)
-    return False
 
 
 def _ticks(task, n=3):
@@ -111,45 +97,30 @@ def clock(monkeypatch):
     return c
 
 
-class SleeperBackend(CLIBackend):
-    """Runs a real short-lived child: a Python interpreter that writes its
-    PID and sleeps (stands in for a model call in flight)."""
-    name = 'sleeper'
-    default_model = 'm'
-    capabilities = ClaudeCLI.capabilities
+class SleeperBackend(FakeBackend):
+    """Its calls stay in flight until they are cancelled."""
 
-    def __init__(self, pid_dir, seconds=60):
-        self.pid_dir = pid_dir
-        self.seconds = seconds
-        self.started = 0
+    def __init__(self):
+        super().__init__()
+        self.ended = []
         self.lock = threading.Lock()
 
-    def build_command(self, prompt, request):
+    def complete(self, request, cancel):
         with self.lock:
-            self.started += 1
-            pid_file = os.path.join(self.pid_dir, f'{self.started}.pid')
-        return [sys.executable, '-c',
-                f'import os,time; open({pid_file!r},"w").write(str(os.getpid())); '
-                f'time.sleep({self.seconds})']
+            call = len(self.ended)
+            self.ended.append(threading.Event())
+        try:
+            assert cancel.wait(60), 'never cancelled'
+            raise CancelledError('cancelled')
+        finally:
+            self.ended[call].set()
 
-    def parse_output(self, result, request):
-        return LLMResponse(text=result.stdout, stop_reason='complete', usage=None,
-                           model=request.model)
+    def calls(self):
+        return len(self.ended)
 
-    def classify_error(self, result, prompt=''):
-        return None
-
-    def list_models(self):
-        return []
-
-    def pids(self):
-        out = []
-        for name in sorted(os.listdir(self.pid_dir)):
-            with open(os.path.join(self.pid_dir, name)) as f:
-                text = f.read()
-            if text:
-                out.append(int(text))
-        return out
+    def gone(self, call=None):
+        """The call (default: every one) ended."""
+        return all(e.wait(10) for e in (self.ended if call is None else [self.ended[call]]))
 
 
 # --- 1. stop and pause end the call in flight ------------------------------------
@@ -157,24 +128,20 @@ class SleeperBackend(CLIBackend):
 class TestStopKillsCallInFlight:
 
     @pytest.fixture
-    def sleeper(self, tmp_path, monkeypatch):
-        monkeypatch.setattr('src.llm.cli.run_process', real_run_process)  # a real child
-        pid_dir = tmp_path / 'pids'
-        pid_dir.mkdir()
-        return SleeperBackend(str(pid_dir))
+    def sleeper(self):
+        return SleeperBackend()
 
     def test_stop(self, tmp_path, fresh_tm, sleeper):
         path = _make_project(tmp_path / 'projects', n=2)
         with use_fake_backend(sleeper):
             task = fresh_tm.start_translation(PROJECT, str(tmp_path / 'projects'))
-            _wait(lambda: sleeper.pids())
-            pid = sleeper.pids()[0]
+            _wait(lambda: sleeper.calls())
             fresh_tm.stop_translation(PROJECT)
             task._coordinator.join(timeout=20)
         assert not task.threads_alive()  # returned within the bound
-        assert _gone(pid)
+        assert sleeper.gone(0)
         assert task.state == 'stopped'
-        assert sleeper.started == 1
+        assert sleeper.calls() == 1
         # the segment in flight is pending again, nothing stored
         assert _statuses(path) == [SegmentStatus.PENDING, SegmentStatus.PENDING]
         assert not os.path.exists(os.path.join(path, 'log', 'failed'))
@@ -183,21 +150,20 @@ class TestStopKillsCallInFlight:
         path = _make_project(tmp_path / 'projects', n=1)
         with use_fake_backend(sleeper):
             task = fresh_tm.start_translation(PROJECT, str(tmp_path / 'projects'))
-            _wait(lambda: sleeper.pids())
-            pid = sleeper.pids()[0]
+            _wait(lambda: sleeper.calls())
             assert fresh_tm.pause_translation(PROJECT)
-            assert _gone(pid)
+            assert sleeper.gone(0)
             assert task.state == 'paused' and task.completed == 0
             assert _statuses(path) == [SegmentStatus.PENDING]
             # back in the queue (the worker puts it back once its call has ended)
             _wait(lambda: task.segment_queue.qsize() == 1)
             # resumed: the segment is sent again (a new child)
             assert fresh_tm.resume_translation(PROJECT)
-            _wait(lambda: len(sleeper.pids()) == 2)
+            _wait(lambda: sleeper.calls() == 2)
             assert not task.cancel_event.is_set()
             fresh_tm.stop_translation(PROJECT)
             task._coordinator.join(timeout=20)
-        assert all(_gone(p) for p in sleeper.pids())
+        assert sleeper.gone()
         assert _statuses(path) == [SegmentStatus.PENDING]
 
     def test_cli_interrupt_in_parallel_run(self, tmp_path, sleeper, monkeypatch):
@@ -215,7 +181,7 @@ class TestStopKillsCallInFlight:
 
             def complete(self, request, cancel):
                 if '>Line 1.<' in request.messages[0].content:
-                    _wait(lambda: sleeper.pids())  # answer once the other is in flight
+                    _wait(lambda: sleeper.calls())  # answer once the other is in flight
                     return answered.complete(request, cancel)
                 return sleeper.complete(request, cancel)
 
@@ -231,27 +197,9 @@ class TestStopKillsCallInFlight:
                                                         '--workers', '2'])
         assert result.exit_code == 1 and 'Aborted!' in result.output  # click's Ctrl-C
         assert '正在停止進行中的段落' in result.output
-        assert _gone(sleeper.pids()[0])
+        assert sleeper.gone(0)
         # the received result was saved; the one in flight stays pending
         assert _statuses(path) == [SegmentStatus.TRANSLATED, SegmentStatus.PENDING]
-
-    def test_run_process_kills_on_cancel_set_later(self, tmp_path, monkeypatch, sleeper):
-        cancel = threading.Event()
-        errors = []
-
-        def call():
-            try:
-                sleeper.complete(LLMRequest('', [Message('user', 'x')], 'm', 60), cancel)
-            except CancelledError as e:
-                errors.append(e)
-
-        t = threading.Thread(target=call)
-        t.start()
-        _wait(lambda: sleeper.pids())
-        cancel.set()
-        t.join(timeout=20)
-        assert not t.is_alive() and len(errors) == 1
-        assert _gone(sleeper.pids()[0])
 
 
 # --- 2. run-level errors -----------------------------------------------------------
@@ -604,112 +552,14 @@ class TestWebFlushBeforeLockRelease:
                                                                             'c1_seg0002']
 
 
-# --- 4. the backend contract (every backend, fake process) ------------------------
-
-# Per backend: the program, a successful run answering 'ANSWER', and runs
-# that stand for each failure kind, in the backend's own format
-CONTRACT = {
-    'claude': {
-        'cls': ClaudeCLI, 'program': 'claude',
-        'ok': ProcessResult(0, 'ANSWER', ''),
-        'long_ok_quoting_limit': ProcessResult(0, 'ANSWER ' + 'x' * 400 + " You've hit your limit", ''),
-        'rate_limit': ProcessResult(1, '', "You've hit your limit · resets 8pm"),
-        'auth': ProcessResult(1, '', 'OAuth token has expired'),
-        'transient': ProcessResult(1, '', 'connection reset'),
-    },
-}
-
-
-@pytest.fixture(params=sorted(CONTRACT))
-def contract(request, monkeypatch):
-    case = CONTRACT[request.param]
-    calls = []
-
-    def run(result):
-        def fake_run(cmd, **kwargs):
-            calls.append((cmd, kwargs))
-            return result
-        monkeypatch.setattr('src.llm.cli.run_process', fake_run)
-
-    return case, case['cls'](), run, calls
-
-
-def _req(prompt='PROMPT TEXT', model='some-model', system=''):
-    return LLMRequest(system=system, messages=[Message('user', prompt)], model=model, timeout=9)
-
-
-class TestBackendContract:
-    """What every backend does, checked on each with a fake process."""
-
-    def test_registered_with_models(self, contract):
-        case, backend, _, _ = contract
-        assert llm.BACKENDS[backend.name] is case['cls']
-        aliases = [m.alias for m in backend.list_models()]
-        assert aliases and backend.default_model in aliases
-        assert backend.label
-
-    def test_success(self, contract):
-        case, backend, run, calls = contract
-        run(case['ok'])
-        cancel = threading.Event()
-        response = backend.complete(_req(), cancel)
-        assert response.text == 'ANSWER' and response.model == 'some-model'
-        assert response.stop_reason == 'complete'
-        assert (response.usage is not None) == backend.capabilities.reports_usage
-        cmd, kwargs = calls[0]
-        assert cmd[0] == case['program']
-        assert 'PROMPT TEXT' in cmd and cmd[cmd.index('--model') + 1] == 'some-model'
-        assert kwargs['cancel'] is cancel and kwargs['timeout'] == 9
-        assert kwargs['cwd'] and isinstance(kwargs['env'], dict)
-
-    def test_system_prompt_flattened(self, contract):
-        case, backend, run, calls = contract
-        run(case['ok'])
-        backend.complete(_req(system='RULES'), threading.Event())
-        assert 'RULES\n\nPROMPT TEXT' in calls[0][0]
-
-    def test_reply_quoting_a_limit_is_a_reply(self, contract):
-        case, backend, run, _ = contract
-        run(case['long_ok_quoting_limit'])
-        assert backend.complete(_req(), threading.Event()).text.startswith('ANSWER')
-
-    @pytest.mark.parametrize('kind, error', [('rate_limit', RateLimitError), ('auth', AuthError),
-                                             ('transient', TransientError)])
-    def test_failures_classified(self, contract, kind, error):
-        case, backend, run, _ = contract
-        run(case[kind])
-        with pytest.raises(LLMError) as info:
-            backend.complete(_req(), threading.Event())
-        assert type(info.value) is error
-        assert info.value.raw  # the output, for the diagnostics
-
-    def test_timeout_and_missing_program(self, contract, monkeypatch):
-        import subprocess
-        _, backend, _, _ = contract
-
-        def timeout(cmd, **kwargs):
-            raise subprocess.TimeoutExpired(cmd, 9)
-
-        monkeypatch.setattr('src.llm.cli.run_process', timeout)
-        with pytest.raises(TransientError):
-            backend.complete(_req(), threading.Event())
-
-        def missing(cmd, **kwargs):
-            raise FileNotFoundError(cmd[0])
-
-        monkeypatch.setattr('src.llm.cli.run_process', missing)
-        with pytest.raises(BackendUnavailableError):
-            backend.complete(_req(), threading.Event())
-
-
 # --- 5. backend selection ----------------------------------------------------------
 
 class TestBackendSelection:
 
     def test_backend_for(self):
         assert isinstance(llm.backend_for('copilot'), CopilotSDK)
-        assert isinstance(llm.backend_for('claude'), ClaudeCLI)
-        assert isinstance(llm.backend_for(None), ClaudeCLI)
+        assert isinstance(llm.backend_for('claude'), ClaudeSDK)
+        assert isinstance(llm.backend_for(None), ClaudeSDK)
         with pytest.raises(ValueError, match="unknown provider: 'x'"):
             llm.backend_for('x')
         fake = FakeBackend()
@@ -822,18 +672,6 @@ class TestBackendSelection:
         task = fresh_tm.start_translation(PROJECT, str(tmp_path / 'projects'))
         task._coordinator.join(timeout=20)
         assert task.state == 'completed' and len(fake.requests) == 1
-
-
-# --- 6. CLI lean flags ------------------------------------------------------------
-
-class TestClaudeLeanFlags:
-
-    def test_flags(self):
-        from src.llm.claude_cli import LEAN_FLAGS, SYSTEM_PROMPT
-        assert SYSTEM_PROMPT == '你是一位專業的英文翻譯。'
-        assert LEAN_FLAGS == ('--system-prompt', SYSTEM_PROMPT, '--tools', '',
-                              '--strict-mcp-config', '--setting-sources', '',
-                              '--no-session-persistence')
 
 
 # --- mutation survivors (run 1) ----------------------------------------------------
@@ -957,24 +795,21 @@ class TestRound1CancelGenerations:
     pause stays cancelled."""
 
     def test_quick_resume_does_not_revive_the_old_call(self, tmp_path, fresh_tm, monkeypatch):
-        monkeypatch.setattr('src.llm.cli.run_process', real_run_process)
-        pid_dir = tmp_path / 'pids'
-        pid_dir.mkdir()
-        sleeper = SleeperBackend(str(pid_dir))
+        sleeper = SleeperBackend()
         path = _make_project(tmp_path / 'projects', n=1)
         with use_fake_backend(sleeper):
             task = fresh_tm.start_translation(PROJECT, str(tmp_path / 'projects'))
-            _wait(lambda: sleeper.pids())
+            _wait(lambda: sleeper.calls())
             first = task.cancel_event
             assert fresh_tm.pause_translation(PROJECT)
             assert fresh_tm.resume_translation(PROJECT)  # at once
             assert first.is_set() and task.cancel_event is not first
             assert not task.cancel_event.is_set()
-            assert _gone(sleeper.pids()[0])
-            _wait(lambda: len(sleeper.pids()) == 2)  # sent again, new child
+            assert sleeper.gone(0)
+            _wait(lambda: sleeper.calls() == 2)  # sent again
             fresh_tm.stop_translation(PROJECT)
             task._coordinator.join(timeout=20)
-        assert all(_gone(p) for p in sleeper.pids())
+        assert sleeper.gone()
         assert _statuses(path) == [SegmentStatus.PENDING]
 
 
@@ -1781,17 +1616,17 @@ class TestRound1Survivors:
 # --- review round 2 ----------------------------------------------------------------
 
 class _LimitedSleeper(SleeperBackend):
-    """Line 1's first call hits a rate limit once another call's child runs;
-    every other call is a real sleeping child."""
+    """Line 1's first call hits a rate limit once another call is in flight;
+    every other call stays in flight."""
 
-    def __init__(self, pid_dir):
-        super().__init__(pid_dir)
+    def __init__(self):
+        super().__init__()
         self.limited = False
 
     def complete(self, request, cancel):
         if '>Line 1.<' in request.messages[0].content and not self.limited:
             self.limited = True
-            _wait(lambda: self.pids())
+            _wait(lambda: self.calls())
             raise RateLimitError('limit', retry_after=30)
         return super().complete(request, cancel)
 
@@ -1800,28 +1635,25 @@ class TestRound2RunLevelPauseCancels:
     """Item 1: a pause for a run-level error ends the other calls in
     flight; after resume, pause and stop reach every call."""
 
-    def test_real_children(self, tmp_path, fresh_tm, clock, monkeypatch):
-        monkeypatch.setattr('src.llm.cli.run_process', real_run_process)
-        pid_dir = tmp_path / 'pids'
-        pid_dir.mkdir()
-        backend = _LimitedSleeper(str(pid_dir))
+    def test_calls_in_flight(self, tmp_path, fresh_tm, clock, monkeypatch):
+        backend = _LimitedSleeper()
         path = _make_project(tmp_path / 'projects', n=2)
         with use_fake_backend(backend):
             task = fresh_tm.start_translation(PROJECT, str(tmp_path / 'projects'),
                                               num_workers=2)
             _wait(lambda: task.state == 'paused' and task.resume_at is not None)
-            assert _gone(backend.pids()[0])  # the other worker's child
+            assert backend.gone(0)  # the other worker's call
             _wait(lambda: task.segment_queue.qsize() == 2)
             assert fresh_tm.resume_translation(PROJECT)
-            _wait(lambda: len(backend.pids()) == 3)
+            _wait(lambda: backend.calls() == 3)
             assert fresh_tm.pause_translation(PROJECT)
-            assert all(_gone(p) for p in backend.pids())
+            assert backend.gone()
             assert fresh_tm.resume_translation(PROJECT)
-            _wait(lambda: len(backend.pids()) == 5)
+            _wait(lambda: backend.calls() == 5)
             fresh_tm.stop_translation(PROJECT)
             task._coordinator.join(timeout=20)
             assert not task._coordinator.is_alive()  # stop did not hang
-        assert all(_gone(p) for p in backend.pids())
+        assert backend.gone()
         assert _statuses(path) == [SegmentStatus.PENDING] * 2
 
 
@@ -2261,17 +2093,6 @@ class TestRound3:
         assert calls[-1] == 'flush'
         alive.set()
         keeper.join()
-
-    def test_unknown_option_is_unavailable(self):
-        """5."""
-        claude = ClaudeCLI().classify_error(
-            ProcessResult(1, '', "error: unknown option '--setting-sources'"))
-        assert type(claude) is BackendUnavailableError
-        assert str(claude) == ("claude CLI rejected an option (update it): "
-                               "error: unknown option '--setting-sources'")
-        assert type(ClaudeCLI().classify_error(
-            ProcessResult(1, '', 'unrecognized argument: -x'))) is BackendUnavailableError
-        assert type(ClaudeCLI().classify_error(ProcessResult(1, '', 'boom'))) is TransientError
 
     def test_save_failing_in_a_batch_reports_the_rest(self, tmp_path, fresh_tm, clock,
                                                        monkeypatch):

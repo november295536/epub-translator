@@ -3499,10 +3499,9 @@ class TestSegmentationCheckRound2:
         assert segmentation_check.without_body(ex, []) == 0
 
 
-# --- Phase 7: throughput and CLI overhead measurements ----------------------------
+# --- Phase 7: throughput measurement -----------------------------------------------
 
 throughput = _load('phase7_throughput')
-overhead = _load('phase7_cli_overhead')
 
 
 def _invented_projects(projects_dir, n=4):
@@ -3618,193 +3617,6 @@ class TestThroughputScript:
                  'd': [(1, 'p', 1.0), (1, 'p', 1.0)]}
         assert throughput.segment_stats(calls, ['a', 'b', 'c', 'd', 'e']) == \
             {'retried': 3, 'split': 1}
-
-
-class TestCliOverheadScript:
-
-    def _fake_run(self, config_dir, payload, returncode=0, write_transcript=True):
-        seen = []
-
-        def run(cmd, **kwargs):
-            seen.append((cmd, kwargs))
-            if write_transcript and '--no-session-persistence' not in cmd:
-                folder = overhead.transcript_dir(kwargs['cwd'])
-                os.makedirs(folder, exist_ok=True)
-                with open(os.path.join(folder, f'{len(seen)}.jsonl'), 'w') as f:
-                    f.write('{}')
-            from src.llm.cli import ProcessResult
-            return ProcessResult(returncode, json.dumps(payload), '')
-        return run, seen
-
-    PAYLOAD = {'result': 'x', 'is_error': False, 'duration_api_ms': 1500, 'total_cost_usd': 0.0003,
-               'usage': {'input_tokens': 10, 'cache_creation_input_tokens': 20,
-                         'cache_read_input_tokens': 300, 'output_tokens': 40}}
-
-    def test_run(self, tmp_path, monkeypatch, capsys):
-        monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path / 'config'))
-        monkeypatch.setenv('CLAUDECODE', '1')
-        run, seen = self._fake_run(tmp_path, self.PAYLOAD)
-        monkeypatch.setattr(overhead, 'run_process', run)
-        code = overhead.main(['--repetitions', '2', '--raw', '--only', 'base', 'all'])
-        out = capsys.readouterr().out
-        assert code == 0
-        assert len(seen) == 4
-        base_cmd = seen[0][0]
-        assert base_cmd[:2] == ['claude', '-p'] and base_cmd[3:] == [
-            '--model', 'haiku', '--output-format', 'json']
-        assert seen[1][0][7:] == ['--system-prompt', overhead.SYSTEM_PROMPT, '--tools', '',
-                                  '--strict-mcp-config', '--setting-sources', '',
-                                  '--no-session-persistence']
-        assert 'CLAUDECODE' not in seen[0][1]['env']
-        assert seen[0][1]['timeout'] == 120
-        assert 'robot' in base_cmd[2] and '術語表（' in base_cmd[2]  # the engine's prompt
-        assert 'in      330  cache_read      300  out    40  cost $0.00030' in out
-        assert 'api   1.50 s' in out
-        assert 'transcripts 2/2' in out.splitlines()[-2]
-        assert 'transcripts 0/2' in out.splitlines()[-1]
-        assert '  1 base ' in out and 'transcript 1' in out
-
-    def test_failed_calls(self, tmp_path, monkeypatch, capsys):
-        monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path / 'config'))
-        run, _ = self._fake_run(tmp_path, {'is_error': True}, write_transcript=False)
-        monkeypatch.setattr(overhead, 'run_process', run)
-        assert overhead.main(['--repetitions', '1', '--only', 'base', '--raw']) == 1
-        out = capsys.readouterr().out
-        assert 'FAILED no usage in the output' in out and 'n=1 failed=1' in out
-
-        def broken(cmd, **kwargs):
-            raise OSError('x')
-
-        monkeypatch.setattr(overhead, 'run_process', broken)
-        assert overhead.one_call([], 'p', 'haiku', 5)['error'] == 'OSError'
-
-        from src.llm.cli import ProcessResult
-        monkeypatch.setattr(overhead, 'run_process', lambda cmd, **kw: ProcessResult(1, 'no', ''))
-        assert overhead.one_call([], 'p', 'haiku', 5)['error'] == 'exit 1'
-
-    def test_transcript_dir(self, monkeypatch, tmp_path):
-        monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path))
-        assert overhead.transcript_dir('/a/b.c') == os.path.join(str(tmp_path), 'projects',
-                                                                 '-a-b-c')
-        monkeypatch.delenv('CLAUDE_CONFIG_DIR')
-        assert overhead.transcript_dir('/x').startswith(os.path.expanduser('~/.claude'))
-        assert overhead.transcripts(str(tmp_path / 'missing')) == set()
-
-
-class TestCliOverheadScriptSurvivors:
-    """Mutation survivors of the overhead script (Phase 7 run 1)."""
-
-    PAYLOAD = TestCliOverheadScript.PAYLOAD
-
-    def _clock(self, monkeypatch, *times):
-        ticks = iter(times)
-        # the script's own `time`: the process-wide clock stays real for other threads
-        monkeypatch.setattr(overhead, 'time', SimpleNamespace(monotonic=lambda: next(ticks)))
-
-    def test_call_values(self, monkeypatch):
-        from src.llm.cli import ProcessResult
-        monkeypatch.setattr(overhead, 'run_process',
-                            lambda cmd, **kw: ProcessResult(0, json.dumps(self.PAYLOAD), ''))
-        self._clock(monkeypatch, 10.0, 12.5)
-        assert overhead._call([], 'p', 'haiku', 5) == {
-            'ok': True, 'wall': 2.5, 'api': 1.5, 'in': 330, 'cache_read': 300, 'out': 40,
-            'cost': 0.0003, 'error': 'is_error'}
-
-    def test_call_failures(self, monkeypatch):
-        from src.llm.cli import ProcessResult
-        results = iter([ProcessResult(3, '', ''), ProcessResult(0, 'not json', ''),
-                        ProcessResult(0, json.dumps({'usage': {}}), ''),
-                        ProcessResult(0, json.dumps(dict(self.PAYLOAD, is_error=True)), '')])
-        monkeypatch.setattr(overhead, 'run_process', lambda cmd, **kw: next(results))
-        self._clock(monkeypatch, 1.0, 3.0, 1.0, 4.0, 1.0, 5.0, 1.0, 6.0)
-        assert overhead._call([], 'p', 'm', 5) == {'ok': False, 'wall': 2.0, 'error': 'exit 3'}
-        assert overhead._call([], 'p', 'm', 5) == {'ok': False, 'wall': 3.0,
-                                                   'error': 'no usage in the output'}
-        assert overhead._call([], 'p', 'm', 5) == {'ok': False, 'wall': 4.0,
-                                                   'error': 'no usage in the output'}
-        assert overhead._call([], 'p', 'm', 5)['ok'] is False
-
-        def broken(cmd, **kwargs):
-            raise OSError('x')
-        monkeypatch.setattr(overhead, 'run_process', broken)
-        self._clock(monkeypatch, 1.0, 1.25)
-        assert overhead._call([], 'p', 'm', 5) == {'ok': False, 'wall': 0.25, 'error': 'OSError'}
-
-    def test_prompt_is_the_engines(self):
-        from src.core import validation
-        from src.core.segmenter import SegmentType
-        from src.core.translator import TranslationEngine
-        from src.llm.fake import FakeBackend
-        expected = TranslationEngine(backend=FakeBackend())._build_prompt(
-            'unused', SegmentType.TEXT, overhead.GLOSSARY, overhead.BEFORE, overhead.AFTER,
-            html=validation.protect(overhead.PARAGRAPH).html)
-        assert overhead.prompt_text() == expected
-
-    def test_summary_counts_failures(self):
-        calls = [{'ok': True, 'wall': 1.0, 'api': 0.5, 'in': 10, 'cache_read': 2, 'out': 3,
-                  'cost': 0.1, 'transcript': True},
-                 {'ok': False, 'wall': 9.0, 'error': 'exit 1', 'transcript': False}]
-        line = overhead.summary_line('base', calls)
-        assert line.startswith('base                     n=2 failed=1  wall   1.00 s')
-        assert line.endswith('transcripts 1/2')
-
-    def test_transcript_dir_keeps_capitals(self, monkeypatch, tmp_path):
-        monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path))
-        assert overhead.transcript_dir('/Ab/C') == os.path.join(str(tmp_path), 'projects', '-Ab-C')
-
-    def test_defaults_help_and_header(self, monkeypatch, capsys):
-        seen = []
-
-        def one_call(flags, prompt, model, timeout):
-            seen.append((model, timeout))
-            return {'ok': False, 'wall': 0.0, 'error': 'x', 'transcript': False}
-
-        monkeypatch.setattr(overhead, 'one_call', one_call)
-        assert overhead.main([]) == 1
-        assert len(seen) == 5 * len(overhead.CONFIGS)
-        assert set(seen) == {('haiku', 120)}
-        out = capsys.readouterr().out
-        assert out.splitlines()[0] == (f'model haiku  repetitions 5  prompt '
-                                       f'{len(overhead.prompt_text())} characters (invented paragraph)')
-        seen.clear()
-        overhead.main(['--timeout', '7.5', '--repetitions', '1', '--only', 'base'])
-        assert seen == [('haiku', 7.5)]
-        with pytest.raises(SystemExit):
-            overhead.main(['--help'])
-        help_text = ' '.join(capsys.readouterr().out.split())
-        for text in ('Phase 7 measurement: per-call overhead of the Claude CLI with candidate flags.',
-                     '--model MODEL Model alias (default: haiku)',
-                     '--repetitions REPETITIONS Calls per configuration',
-                     '--timeout TIMEOUT Seconds per call', '--raw Also print every call',
-                     '--only [ONLY ...] Run only these configurations (names as printed)'):
-            assert text in help_text
-        assert 'Makes REAL' not in help_text  # the description is the first line only
-
-
-class TestCliOverheadScriptRound1:
-    """Review round 1, item 14: each --raw line is flushed as it is printed."""
-
-    def test_raw_lines_flushed(self, monkeypatch):
-        import io
-
-        class Observed(io.StringIO):
-            def __init__(self):
-                super().__init__()
-                self.flushed_at = []
-
-            def flush(self):
-                self.flushed_at.append(self.getvalue().count('\n'))
-                super().flush()
-
-        stream = Observed()
-        monkeypatch.setattr(sys, 'stdout', stream)
-        monkeypatch.setattr(overhead, 'one_call', lambda *a: {
-            'ok': False, 'wall': 0.0, 'error': 'x', 'transcript': False})
-        overhead.main(['--repetitions', '2', '--only', 'base', '--raw'])
-        lines = stream.getvalue().splitlines()
-        raw = [i + 1 for i, line in enumerate(lines) if line.startswith('  ')]
-        assert raw == [2, 3]
-        assert all(n in stream.flushed_at for n in raw)  # flushed right after each
 
 
 class TestThroughputScriptRound1:
@@ -5260,231 +5072,19 @@ class TestPhase8Round3Scripts:
             assert not extraction.usable(bad)
 
 
-# --- Phase 9: Copilot overhead script --------------------------------------------
+# --- no real model program -------------------------------------------------------
 
-
-
-# --- Phase 10: reasoning effort script --------------------------------------------
-
-effort_check = _load('phase10_effort_check')
-# Imported at collection, before conftest's guard replaces it
-from src.llm.cli import run_process as real_run_process  # noqa: E402
-
-
-class UnexpectedProcess(BaseException):
-    """A measuring script started a process its test did not stub. A
-    BaseException, so the scripts' `except Exception` cannot count it as a
-    failed call and go on."""
-
-
-# The measuring scripts that import run_process by name: the suite's guard
-# (conftest.no_real_model_calls) replaces src.llm.cli.run_process, not
-# these copies
 image_check = _load('pdf_image_check')
-MEASURING_SCRIPTS = (overhead, effort_check, image_check)
 
 
-@pytest.fixture(autouse=True)
-def no_unstubbed_script_process(monkeypatch):
-    """Every test here starts with the measuring scripts' run_process
-    failing; a test that expects calls installs its own stub over it."""
-    def unexpected(cmd, *args, **kwargs):
-        raise UnexpectedProcess(f'unexpected process in a test: {cmd[:1]}')
-    for module in MEASURING_SCRIPTS:
-        monkeypatch.setattr(module, 'run_process', unexpected)
-
-
-class TestNoRealModelProcess:
-
-    @pytest.mark.parametrize('module', MEASURING_SCRIPTS, ids=lambda m: m.__name__)
-    def test_scripts_process_stubbed(self, module):
-        with pytest.raises(UnexpectedProcess):
-            module.run_process(['copilot', '-p', 'x'], timeout=1, cwd='.', env={})
-
-    @pytest.mark.parametrize('program', ['claude', 'copilot'])
-    def test_model_programs_are_stand_ins(self, program, tmp_path):
-        """Even the real run_process (or a child process) reaches only the
-        session's stand-in (conftest.model_programs_replaced)."""
-        from tests.conftest import STAND_IN_EXIT
-        result = real_run_process([program, '-p', 'x'], timeout=30, cwd=str(tmp_path),
-                                  env=dict(os.environ))
-        assert result.returncode == STAND_IN_EXIT
-        assert f'tests do not run the real {program}' in result.stderr
-        child = subprocess.run([program, '--version'], capture_output=True, text=True)
-        assert child.returncode == STAND_IN_EXIT
-
-
-def _claude_json(thinking=7, error=False, reply='<p k="1">譯文</p>'):
-    return json.dumps({'type': 'result', 'is_error': error, 'result': reply, 'usage': {
-        'input_tokens': 10, 'cache_creation_input_tokens': 200, 'cache_read_input_tokens': 3000,
-        'output_tokens': 50, 'output_tokens_details': {'thinking_tokens': thinking}}})
-
-
-class TestPhase10EffortScript:
-
-    def _run(self, monkeypatch, answer):
-        from src.llm.cli import ProcessResult
-        seen = []
-
-        def run(cmd, **kwargs):
-            seen.append((cmd, kwargs))
-            return ProcessResult(0, answer(cmd), '')
-        monkeypatch.setattr(effort_check, 'run_process', run)
-        return seen
-
-    def test_claude(self, monkeypatch, capsys):
-        from src.llm.claude_cli import ClaudeCLI, LEAN_FLAGS
-        monkeypatch.setenv('CLAUDE_CODE_EFFORT_LEVEL', 'max')
-        seen = self._run(monkeypatch, lambda cmd: _claude_json())
-        assert effort_check.main(['--model', 'opus']) == 0
-        assert [c[c.index('--effort') + 1] for c, _ in seen] == ['low', 'high']
-        cmd, kwargs = seen[1]
-        assert cmd == ['claude', '-p', cmd[2], '--model', 'opus', '--effort', 'high',
-                       *LEAN_FLAGS, '--output-format', 'json']
-        assert 'Priya' in cmd[2] and '<p k="1">' in cmd[2]
-        assert kwargs['timeout'] == 180 and kwargs['cwd'] == ClaudeCLI().working_directory()
-        assert 'CLAUDE_CODE_EFFORT_LEVEL' not in kwargs['env']
-        out = capsys.readouterr().out.splitlines()
-        assert out[0] == (f'opus  levels low high  timeout 180 s  prompt {len(cmd[2])} '
-                          'characters (invented paragraph)')
-        assert out[2].startswith('opus     high    wall ')
-        assert out[2].endswith('s  in   3210  out     50  reasoning      7  ok')
-
-    @pytest.mark.parametrize('args', [
-        ['--model', 'gpt-6.2-sol', '--levels', 'low'],
-        ['--model', 'opus', '--levels', 'none'],
-    ])
-    def test_refused_level_makes_no_call(self, monkeypatch, capsys, args):
-        seen = self._run(monkeypatch, lambda cmd: _claude_json())
-        with pytest.raises(SystemExit) as e:
-            effort_check.main(args)
-        assert e.value.code == 2 and seen == []
-        assert 'does not take' in capsys.readouterr().err
-
-    @pytest.mark.parametrize('answer, error', [
-        (lambda cmd: _claude_json(error=True), 'FAIL error result'),
-        (lambda cmd: _claude_json(reply='  '), 'FAIL empty reply'),
-        (lambda cmd: 'not json at all, ' + 'x' * 400, 'FAIL unreadable output'),
-    ])
-    def test_failed_claude_calls(self, monkeypatch, capsys, answer, error):
-        self._run(monkeypatch, answer)
-        assert effort_check.main(['--model', 'haiku',
-                                  '--levels', 'low']) == 1
-        assert error in capsys.readouterr().out
-
-    def test_classified_error_and_exception(self, monkeypatch, capsys):
-        from src.llm.cli import ProcessResult
-        monkeypatch.setattr(effort_check, 'run_process',
-                            lambda cmd, **kw: ProcessResult(1, '', "You've hit your limit"))
-        assert effort_check.main(['--model', 'haiku',
-                                  '--levels', 'low']) == 1
-        assert 'low     FAIL RateLimitError after ' in capsys.readouterr().out
-
-        def broken(cmd, **kw):
-            raise OSError('x')
-        monkeypatch.setattr(effort_check, 'run_process', broken)
-        call = effort_check.one_call(effort_check.ClaudeCLI(), 'p', 'haiku',
-                                     'low', 5)
-        assert (call['ok'], call['error'], call['level']) == (False, 'OSError', 'low')
-
-    def test_values_without_reasoning(self):
-        values = effort_check.claude_values(json.dumps({'result': 'r', 'usage': {
-            'input_tokens': 1, 'output_tokens': 2}}))
-        assert (values['in'], values['reasoning'], values['error']) == (1, 0, None)
-
-    def test_call_values(self, monkeypatch):
-        ticks = iter([10.0, 12.5])
-        monkeypatch.setattr(effort_check, 'time', SimpleNamespace(monotonic=lambda: next(ticks)))
-        self._run(monkeypatch, lambda cmd: _claude_json())
-        call = effort_check.one_call(effort_check.ClaudeCLI(), 'p', 'haiku',
-                                     'max', 5)
-        assert call == {'level': 'max', 'ok': True, 'wall': 2.5, 'reply': '<p k="1">譯文</p>',
-                        'in': 3210, 'out': 50, 'reasoning': 7, 'error': ''}
-
-    def test_help(self, tmp_path):
-        result = _run_script('phase10_effort_check', ['--help'], str(tmp_path))
-        assert result.returncode == 0 and '--levels' in result.stdout
-
-    def test_request_handed_to_the_product_command(self, monkeypatch):
-        from src.llm import LLMRequest, Message
-        backend = effort_check.ClaudeCLI()
-        seen = []
-        monkeypatch.setattr(backend, 'build_command', lambda p, r: seen.append(r) or ['x'])
-        assert effort_check.command(backend, 'PROMPT', 'gpt-6.2-sol', 'xhigh') == ['x', '--output-format', 'json']
-        assert seen == [LLMRequest(system='', messages=[Message('user', 'PROMPT')],
-                                   model='gpt-6.2-sol', timeout=0, effort='xhigh')]
-
-    def test_options(self, capsys):
-        with pytest.raises(SystemExit) as e:
-            effort_check.main(['--help'])
-        assert e.value.code == 0
-        out = ' '.join(capsys.readouterr().out.split())
-        assert out.startswith('usage: ') and '--model MODEL' in out
-        assert '[--levels LEVEL [LEVEL ...]]' in out
-        assert 'Phase 10 measurement: does the project\'s reasoning effort reach the Claude CLI?' in out
-        assert "--model MODEL One of Claude's models" in out
-        assert '--levels LEVEL [LEVEL ...] Levels to call with, in order (default: low high)' in out
-        assert '--timeout TIMEOUT Seconds per call (default 180, the product default)' in out
-        assert 'Makes REAL calls' not in out  # the first line only
-        for args, message in (([], 'required: --model'),):
-            with pytest.raises(SystemExit) as e:
-                effort_check.main(args)
-            assert e.value.code == 2
-            assert message in capsys.readouterr().err
-
-    @pytest.mark.parametrize('args, message', [
-        (['--model', 'opus', '--levels', 'none'],
-         'opus does not take none; it takes: low, medium, high, xhigh, max'),
-        (['--model', 'gpt-6.2-sol', '--levels', 'low'], 'gpt-6.2-sol does not take low; it takes: none'),
-    ])
-    def test_refusal_message(self, capsys, args, message):
-        with pytest.raises(SystemExit):
-            effort_check.main(args)
-        assert capsys.readouterr().err.splitlines()[-1].endswith(f'error: {message}')
-
-    def test_lines_flushed(self, monkeypatch):
-        import io
-        self._run(monkeypatch, lambda cmd: _claude_json())
-
-        class Observed(io.StringIO):
-            def __init__(self):
-                super().__init__()
-                self.flushed_at = []
-
-            def flush(self):
-                self.flushed_at.append(self.getvalue().count('\n'))
-                super().flush()
-
-        stream = Observed()
-        monkeypatch.setattr(sys, 'stdout', stream)
-        effort_check.main(['--model', 'haiku'])
-        assert 2 in stream.flushed_at and 3 in stream.flushed_at
-
-    def test_failed_call_wall(self, monkeypatch):
-        ticks = iter([10.0, 14.0])
-        monkeypatch.setattr(effort_check, 'time', SimpleNamespace(monotonic=lambda: next(ticks)))
-
-        def broken(cmd, **kw):
-            raise OSError('x')
-        monkeypatch.setattr(effort_check, 'run_process', broken)
-        call = effort_check.one_call(effort_check.ClaudeCLI(), 'p', 'haiku',
-                                     'low', 5)
-        assert call == {'level': 'low', 'ok': False, 'error': 'OSError', 'wall': 4.0}
-
-    def test_echoed_phrase_is_no_error(self, monkeypatch):
-        """The prompt goes to the backend's classification: a short reply that
-        repeats a phrase of the request is not taken for an error."""
-        reply = json.dumps({'result': 'authentication_error', 'usage': {
-            'input_tokens': 1, 'output_tokens': 1}})
-        self._run(monkeypatch, lambda cmd: reply)
-        call = effort_check.one_call(effort_check.ClaudeCLI(),
-                                     'translate: authentication_error', 'haiku', 'low', 5)
-        assert call['ok'] is True
-
-    def test_missing_reply(self):
-        values = effort_check.claude_values(json.dumps({'result': None, 'usage': {
-            'input_tokens': 1, 'output_tokens': 2}}))
-        assert values['reply'] == ''
+@pytest.mark.parametrize('program', ['claude', 'copilot'])
+def test_model_programs_are_stand_ins(program):
+    """A program started by name, also by a script, is the session's
+    stand-in (conftest.model_programs_replaced)."""
+    from tests.conftest import STAND_IN_EXIT
+    child = subprocess.run([program, '--version'], capture_output=True, text=True)
+    assert child.returncode == STAND_IN_EXIT
+    assert f'tests do not run the real {program}' in child.stderr
 
 
 # --- Phase 12: Copilot SDK check -------------------------------------------------
@@ -5976,7 +5576,7 @@ class TestPdfImageCheck:
             stdout='GitHub Copilot CLI 1.0.128.\nRun copilot update\n', returncode=0))
         assert image_check.copilot_version() == '1.0.128'
         assert calls == [(['copilot', '--version'],
-                          {'timeout': 30, 'cwd': tempfile.gettempdir(), 'env': dict(os.environ)})]
+                          {'capture_output': True, 'text': True, 'timeout': 30, 'cwd': tempfile.gettempdir()})]
 
         def missing(cmd, **k):
             raise FileNotFoundError('copilot')
@@ -6222,3 +5822,67 @@ class TestPdfImageCheck:
         assert copilot_sdk._runtime._closed
         assert 'Copilot CLI: unknown (exit 3)' in out
         assert 'session folders: 0 before' in out
+
+
+# --- the Claude SDK check ---------------------------------------------------------
+
+claude_check = _load('claude_sdk_check')
+
+
+class _ClaudeStream:
+    """In place of claude_sdk._query: answers like the real one (the long
+    story never ends by itself); `running` are its processes."""
+
+    def __init__(self, blind=()):
+        self.running, self.blind, self.calls = [], blind, 0
+
+    async def __call__(self, prompt, options):
+        import asyncio
+        import claude_agent_sdk as sdk
+        blocks = [m async for m in prompt][0]['message']['content']
+        self.calls += 1
+        self.running.append(self.calls)
+        me = self.calls
+        try:
+            if options['model'].startswith('no-such'):
+                yield sdk.AssistantMessage([sdk.TextBlock('no model')], 'm', error='model_not_found')
+                return
+            if blocks[-1]['text'] == claude_check.LONG:
+                await asyncio.Event().wait()
+            await asyncio.sleep(0.2)
+            text = '譯文' if len(blocks) == 1 else 'sorry' if options['model'] in self.blind else 'BLUE 7419'
+            yield sdk.AssistantMessage([sdk.TextBlock(text)], f"claude-{options['model']}-0")
+            yield sdk.ResultMessage('success', 1, 1, False, 1, 's', usage={'input_tokens': 3, 'output_tokens': 2})
+        finally:
+            self.running.remove(me)
+
+
+class TestClaudeSdkCheck:
+
+    def _run(self, monkeypatch, tmp_path, stream, *args):
+        from src.llm import claude_sdk
+        monkeypatch.setattr(claude_sdk, '_query', stream)
+        monkeypatch.setattr(claude_check, 'children', lambda: list(stream.running))
+        monkeypatch.setattr(claude_check, '_pause', lambda s: None)
+        monkeypatch.setattr(claude_check, 'TIMEOUT_SECONDS', 0.3)
+        monkeypatch.setattr(claude_check.tempfile, 'tempdir', str(tmp_path))
+        monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path / 'config'))
+        return claude_check.main(list(args))
+
+    def test_passes(self, monkeypatch, tmp_path, capsys):
+        stream = _ClaudeStream()
+        assert self._run(monkeypatch, tmp_path, stream) == 0
+        out = capsys.readouterr().out
+        assert out.endswith('PASS\n') and 'answered by claude-opus-0' in out and '譯文' not in out
+        assert stream.calls == 15 and os.listdir(tmp_path) == []
+
+    def test_a_model_that_does_not_see_the_image(self, monkeypatch, tmp_path, capsys):
+        assert self._run(monkeypatch, tmp_path, _ClaudeStream(blind=('opus',)), '--model', 'sonnet') == 1
+        assert capsys.readouterr().out.endswith('FAIL: opus read the image\n')
+
+    def test_session_folders(self, monkeypatch, tmp_path):
+        monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path))
+        folder = tmp_path / 'projects' / '-private-var-T-claude-sdk-check-a-b'
+        folder.mkdir(parents=True)
+        assert claude_check.session_folders('/var/T/claude-sdk-check-a_b') == [str(folder)]
+        assert claude_check.session_folders('/var/T/claude-sdk-check-other') == []

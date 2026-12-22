@@ -4,10 +4,12 @@ import json
 import os
 import re
 import pytest
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 
 from src.glossary.glossary_manager import GlossaryManager, GlossaryEntry
 from src.glossary.term_extractor import TermExtractor, ExtractionError
+from src.llm import AuthError, TransientError
+from tests.conftest import CLAUDE_CALL, reply_of, sent
 
 
 class TestGlossaryManager:
@@ -205,37 +207,31 @@ class TestTermExtractor:
         assert len(result) == 1
 
     def test_extract_from_text_calls_claude(self):
-        mock_result = MagicMock()
-        mock_result.returncode = 0
-        mock_result.stdout = '[{"term": "API", "translation": "介面", "category": "term"}]'
+        mock_result = reply_of('[{"term": "API", "translation": "介面", "category": "term"}]')
 
         extractor = TermExtractor()
-        with patch('src.llm.cli.run_process', return_value=mock_result):
+        with patch(CLAUDE_CALL, return_value=mock_result):
             terms = extractor.extract_from_text('Text about APIs')
 
         assert len(terms) == 1
         assert terms[0]['term'] == 'API'
 
     def test_extract_handles_failure(self):
-        mock_result = MagicMock()
-        mock_result.returncode = 1
-        mock_result.stderr = 'error'
+        mock_result = TransientError('error')
 
         extractor = TermExtractor()
-        with patch('src.llm.cli.run_process', return_value=mock_result):
+        with patch(CLAUDE_CALL, side_effect=mock_result):
             terms = extractor.extract_from_text('Some text')
 
         assert terms == []
 
     def test_extract_from_segments_deduplicates(self):
-        mock_result = MagicMock()
-        mock_result.returncode = 0
-        mock_result.stdout = '[{"term": "API", "translation": "介面", "category": "term"}]'
+        mock_result = reply_of('[{"term": "API", "translation": "介面", "category": "term"}]')
 
         extractor = TermExtractor()
         segments = [{'text': 'First batch'}, {'text': 'Second batch'}]
 
-        with patch('src.llm.cli.run_process', return_value=mock_result):
+        with patch(CLAUDE_CALL, return_value=mock_result):
             terms = extractor.extract_from_segments(segments)
 
         # Same term from both batches should be deduplicated
@@ -245,39 +241,35 @@ class TestTermExtractor:
         """Joined batch text must fit the per-call limit, so no tail is cut off."""
         from src.glossary.term_extractor import MAX_CHARS_PER_BATCH
 
-        mock_result = MagicMock()
-        mock_result.returncode = 0
-        mock_result.stdout = '[]'
+        mock_result = reply_of('[]')
 
         chunk = MAX_CHARS_PER_BATCH // 5
         segments = [{'text': 'a' * chunk} for _ in range(4)]
         segments.append({'text': 'a' * (chunk - 8) + 'TAILTERM'})
 
-        with patch('src.llm.cli.run_process',
+        with patch(CLAUDE_CALL,
                    return_value=mock_result) as mock_run:
             TermExtractor().extract_from_segments(segments)
 
-        prompts = [c[0][0][2] for c in mock_run.call_args_list]
+        prompts = sent(mock_run)
         assert any('TAILTERM' in p for p in prompts)
 
     @staticmethod
     def _sent_texts(mock_run):
         marker = '文本：\n'
-        return [c[0][0][2].split(marker, 1)[1] for c in mock_run.call_args_list]
+        return [p.split(marker, 1)[1] for p in sent(mock_run)]
 
     def test_oversized_segment_split_without_loss(self):
         """A single text longer than the batch limit is split, not truncated."""
         from src.glossary.term_extractor import MAX_CHARS_PER_BATCH
 
-        mock_result = MagicMock()
-        mock_result.returncode = 0
-        mock_result.stdout = '[]'
+        mock_result = reply_of('[]')
 
         words = ' '.join(f'word{i}' for i in range(2000))
         text = words[:6000] + ' BEYONDLIMIT ' + words[6000:12000] + ' ENDTERM'
         assert text.index('BEYONDLIMIT') > MAX_CHARS_PER_BATCH
 
-        with patch('src.llm.cli.run_process',
+        with patch(CLAUDE_CALL,
                    return_value=mock_result) as mock_run:
             TermExtractor().extract_from_segments(
                 [{'text': 'Short first segment.'}, {'text': text}])
@@ -309,20 +301,18 @@ class TestTermExtractor:
         assert _split_text(' abcdef', 4) == [' ', 'abcd', 'ef']     # break after index 0
 
     def test_segment_without_text_sends_nothing(self):
-        with patch('src.llm.cli.run_process') as mock_run:
+        with patch(CLAUDE_CALL) as mock_run:
             assert TermExtractor().extract_from_segments([{}]) == []
         mock_run.assert_not_called()
 
     def test_batch_filled_exactly_to_limit_is_one_call(self):
         from src.glossary.term_extractor import MAX_CHARS_PER_BATCH
-        mock_result = MagicMock()
-        mock_result.returncode = 0
-        mock_result.stdout = '[]'
+        mock_result = reply_of('[]')
         half = (MAX_CHARS_PER_BATCH - 2) // 2
         segments = [{'text': 'a' * half}, {'text': 'b' * half}]
         assert len('\n\n'.join(s['text'] for s in segments)) == MAX_CHARS_PER_BATCH
 
-        with patch('src.llm.cli.run_process',
+        with patch(CLAUDE_CALL,
                    return_value=mock_result) as mock_run:
             TermExtractor().extract_from_segments(segments)
 
@@ -330,13 +320,10 @@ class TestTermExtractor:
 
     def test_extraction_error_propagates(self):
         """ExtractionError (e.g. auth error) should not be swallowed by broad except."""
-        mock_result = MagicMock()
-        mock_result.returncode = 1
-        mock_result.stdout = ''
-        mock_result.stderr = 'authentication_error: OAuth token has expired'
+        mock_result = AuthError('認證已過期')
 
         extractor = TermExtractor()
-        with patch('src.llm.cli.run_process', return_value=mock_result):
+        with patch(CLAUDE_CALL, side_effect=mock_result):
             with pytest.raises(ExtractionError, match='認證已過期'):
                 extractor.extract_from_text('Some text')
 
@@ -354,25 +341,6 @@ class TestTermExtractorBackend:
         request = fake.requests[0]
         assert (request.model, request.timeout, request.system) == ('haiku', 99, '')
         assert 'Some text' in request.messages[0].content
-
-    def test_claude_cli_command_has_model_and_clean_environment(self, monkeypatch):
-        import tempfile
-        monkeypatch.setenv('CLAUDECODE', '1')
-        mock_result = MagicMock(returncode=0, stdout='[]', stderr='')
-        with patch('src.llm.cli.run_process', return_value=mock_result) as mock_run:
-            TermExtractor(model='opus').extract_from_text('Some text')
-        cmd = mock_run.call_args[0][0]
-        from src.llm.claude_cli import LEAN_FLAGS
-        assert cmd[:2] == ['claude', '-p'] and cmd[3:] == ['--model', 'opus'] + list(LEAN_FLAGS)
-        assert 'CLAUDECODE' not in mock_run.call_args[1]['env']
-        assert mock_run.call_args[1]['cwd'] == tempfile.gettempdir()
-
-    def test_without_model_no_model_flag(self):
-        mock_result = MagicMock(returncode=0, stdout='[]', stderr='')
-        with patch('src.llm.cli.run_process', return_value=mock_result) as mock_run:
-            TermExtractor().extract_from_text('Some text')
-        from src.llm.claude_cli import LEAN_FLAGS
-        assert mock_run.call_args[0][0][3:] == list(LEAN_FLAGS)
 
     def test_rate_limit_stops_extraction(self):
         from src.llm import RateLimitError

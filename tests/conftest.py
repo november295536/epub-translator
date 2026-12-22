@@ -221,17 +221,27 @@ def make_context_project():
     return make
 
 
-def fake_claude_run(cmd, *args, **kwargs):
-    """subprocess.run stand-in: echoes code back (with an indented first
-    line and a trailing newline), returns fixed HTML for text."""
-    from unittest.mock import MagicMock
-    result = MagicMock()
-    result.returncode = 0
-    result.stderr = ''
-    prompt = cmd[2]
-    result.stdout = (CONTEXT_CODE + '\n') if 'CODEMARK' in prompt and '<p k=' not in prompt \
-        else '<p k="1">譯文</p>'
-    return result
+# The call of the Claude provider (the one of a project that names none):
+# patched with a mock whose replies are `reply_of(text)` or exceptions
+CLAUDE_CALL = 'src.llm.claude_sdk.ClaudeSDK.complete'
+
+
+def reply_of(text):
+    from src.llm import LLMResponse
+    return LLMResponse(text=text, stop_reason='complete', usage=None, model='haiku')
+
+
+def sent(mock_call) -> list:
+    """The prompts a mock at CLAUDE_CALL got, in call order."""
+    return [c[0][0].messages[-1].content for c in mock_call.call_args_list]
+
+
+def context_reply(request, cancel):
+    """CLAUDE_CALL stand-in: echoes code back (with an indented first line
+    and a trailing newline), returns fixed HTML for text."""
+    prompt = request.messages[0].content
+    return reply_of((CONTEXT_CODE + '\n') if 'CODEMARK' in prompt and '<p k=' not in prompt
+                    else '<p k="1">譯文</p>')
 
 
 # Where the text to translate starts in each prompt (src/core/translator.py)
@@ -253,10 +263,9 @@ def like(request, text: str) -> str:
     return re.sub(r'>[^<]+<', f'>{text}<', echo_reply(request.messages[0].content))
 
 
-def echo_process(cmd, *args, **kwargs):
-    """run_process stand-in for the Claude CLI: answers with echo_reply."""
-    from src.llm.cli import ProcessResult
-    return ProcessResult(0, echo_reply(cmd[2]), '')
+def echo_call(request, cancel):
+    """CLAUDE_CALL stand-in: answers with echo_reply."""
+    return reply_of(echo_reply(request.messages[0].content))
 
 
 def assert_context_prompts(prompts, project_dir):
@@ -363,9 +372,9 @@ def model_programs_replaced(tmp_path_factory):
     """For the whole session `claude` and `copilot` on PATH are stand-ins
     that only fail (exit STAND_IN_EXIT, a message on stderr), and so they
     are for every child process the tests start (scripts, CLI runs, lock
-    holders): code that reaches a model program by any route, including a
-    `run_process` a script imported before the guard below was installed,
-    cannot start the real one."""
+    holders): code that starts a model program by name cannot start the
+    real one. The Claude Agent SDK brings its own program: see
+    no_real_claude_call."""
     bin_dir = tmp_path_factory.mktemp('model-programs')
     for name in MODEL_PROGRAMS:
         path = bin_dir / name
@@ -410,16 +419,31 @@ def process_log_in_temp(tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
-def no_real_model_calls(monkeypatch):
-    """No test starts the real `claude` program: a call that reaches the
-    process layer without a test's own stub fails like an error exit.
-    (Tests of run_process itself import the function directly.)"""
-    from src.llm.cli import ProcessResult
+def no_real_claude_call(monkeypatch):
+    """No test starts the program of the Claude Agent SDK (its bundled one,
+    which no PATH stand-in replaces): `claude_sdk._query` refuses unless a
+    test replaces it, and so does the SDK's own start of a process. Each
+    test gets its own event loop, stopped and closed afterwards."""
+    from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
+    from src.llm import claude_sdk
+    from src.llm.base import BackendUnavailableError
 
-    def refuse(cmd, **kwargs):
-        return ProcessResult(1, '', 'tests do not run the real CLI')
+    def refuse(prompt, options):
+        raise BackendUnavailableError('tests do not start the real Claude Agent SDK')
 
-    monkeypatch.setattr('src.llm.cli.run_process', refuse)
+    async def no_process(self):
+        raise AssertionError('a test would start the real claude program')
+
+    monkeypatch.setattr(claude_sdk, '_query', refuse)
+    monkeypatch.setattr(SubprocessCLITransport, 'connect', no_process)
+    runner = claude_sdk._Runner()
+    monkeypatch.setattr(claude_sdk, '_runner', runner)
+    yield
+    if runner._loop is not None:
+        runner.close()
+        runner._loop.call_soon_threadsafe(runner._loop.stop)
+        runner._thread.join()
+        runner._loop.close()
 
 
 @pytest.fixture(autouse=True)

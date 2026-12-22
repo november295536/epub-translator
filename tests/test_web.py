@@ -12,7 +12,7 @@ from src.core.segmenter import Segment, SegmentType
 from src.core.translator import RateLimitError
 from src.web.tasks import TaskManager, TranslationTask
 from src.llm.fake import FakeBackend
-from tests.conftest import echo_reply, like, use_fake_backend
+from tests.conftest import CLAUDE_CALL, reply_of, sent, echo_reply, like, use_fake_backend
 
 
 PROJECT_NAME = 'test_project'
@@ -1404,15 +1404,12 @@ class TestTermExtractionCoverage:
         pm = ProjectManager(project_dir)
         pm.create('/path/to/book.epub', 'Test Book', 'Author', segments)
 
-        mock_result = MagicMock()
-        mock_result.returncode = 0
-        mock_result.stdout = '[]'
-        mock_result.stderr = ''
+        mock_result = reply_of('[]')
 
         app = create_app(projects_dir=projects_dir)
         app.config['TESTING'] = True
         _extraction_tasks.pop(PROJECT_NAME, None)
-        with patch('src.llm.cli.run_process',
+        with patch(CLAUDE_CALL,
                    return_value=mock_result) as mock_run:
             with app.test_client() as client:
                 response = client.post(
@@ -1424,9 +1421,9 @@ class TestTermExtractionCoverage:
             assert not _extraction_tasks[PROJECT_NAME]['running']
         _extraction_tasks.pop(PROJECT_NAME, None)
 
-        sent = '\n'.join(c[0][0][2] for c in mock_run.call_args_list)
-        assert 'zorblatt' in sent
-        assert 'CODEONLYMARK' not in sent
+        prompts = '\n'.join(sent(mock_run))
+        assert 'zorblatt' in prompts
+        assert 'CODEONLYMARK' not in prompts
 
 
 class TestRetranslateContext:
@@ -1436,18 +1433,15 @@ class TestRetranslateContext:
         from src.glossary.glossary_manager import GlossaryManager
         GlossaryManager(os.path.join(project_with_translations, PROJECT_NAME,
                                      'glossary.json')).add_term('GLOSSMARK', '詞彙')
-        mock_result = MagicMock()
-        mock_result.returncode = 0
-        mock_result.stdout = '<h2 k="1">第二章</h2>'
-        mock_result.stderr = ''
+        mock_result = reply_of('<h2 k="1">第二章</h2>')
 
-        with patch('src.llm.cli.run_process',
+        with patch(CLAUDE_CALL,
                    return_value=mock_result) as mock_run:
             response = client.post(
                 f'/api/projects/{PROJECT_NAME}/segments/ch2_seg0001/retranslate')
 
         assert response.status_code == 200
-        prompt = mock_run.call_args[0][0][2]
+        prompt = sent(mock_run)[-1]
         assert 'Second paragraph.' not in prompt   # last segment of chapter 1
         assert 'Chapter 2 content.' in prompt      # next segment, same chapter
         assert 'GLOSSMARK → 詞彙' in prompt         # small glossary: all entries
@@ -1458,7 +1452,7 @@ class TestWorkerContext:
 
     @pytest.mark.parametrize('num_workers', [1, 3])
     def test_worker_prompts(self, tmp_path, make_context_project, num_workers):
-        from tests.conftest import fake_claude_run, assert_context_prompts
+        from tests.conftest import context_reply, assert_context_prompts
         projects_dir = str(tmp_path)
         project_dir = make_context_project(os.path.join(projects_dir, PROJECT_NAME))
 
@@ -1469,14 +1463,14 @@ class TestWorkerContext:
                                total=5, num_workers=num_workers)
         _setup_task_pm(task, projects_dir)
 
-        with patch('src.llm.cli.run_process',
-                   side_effect=fake_claude_run) as mock_run:
+        with patch(CLAUDE_CALL,
+                   side_effect=context_reply) as mock_run:
             thread = threading.Thread(target=tm._run_translation, args=(task,))
             thread.start()
             thread.join(timeout=20)
 
         assert task.state == 'completed'
-        prompts = [c[0][0][2] for c in mock_run.call_args_list]
+        prompts = sent(mock_run)
         assert len(prompts) == 5
         assert_context_prompts(prompts, project_dir)
         TaskManager._instance = None

@@ -4,12 +4,14 @@ from src import __version__  # `from src import`: the mutation runner renames it
 import json
 import os
 import pytest
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 from click.testing import CliRunner
 
 from translate import cli, _get_project_dir
 from src.core.project import ProjectManager
 from src.core.segmenter import Segment
+from src.llm import TransientError
+from tests.conftest import CLAUDE_CALL, sent
 
 
 @pytest.fixture
@@ -166,7 +168,7 @@ class TestCLIStart:
         project_dir = _get_project_dir(sample_epub)
         full_path = os.path.join(str(tmp_path), project_dir)
 
-        with patch('src.llm.cli.run_process', side_effect=echo_process):
+        with patch(CLAUDE_CALL, side_effect=echo_call):
             result = runner.invoke(cli, ['start', '-b', 'claude', '--project', full_path])
 
         assert result.exit_code == 0
@@ -198,11 +200,9 @@ class TestCLIStart:
         project_dir = _get_project_dir(sample_epub)
         full_path = os.path.join(str(tmp_path), project_dir)
 
-        fail_result = MagicMock()
-        fail_result.returncode = 1
-        fail_result.stderr = 'error'
+        fail_result = TransientError('error')
 
-        with patch('src.llm.cli.run_process', return_value=fail_result):
+        with patch(CLAUDE_CALL, side_effect=fail_result):
             result = runner.invoke(cli, ['start', '--project', full_path])
 
         assert result.exit_code != 0
@@ -232,7 +232,7 @@ class TestCLIModelOption:
         project_dir = _get_project_dir(sample_epub)
         full_path = os.path.join(str(tmp_path), project_dir)
 
-        with patch('src.llm.cli.run_process', side_effect=echo_process) as mock_run:
+        with patch(CLAUDE_CALL, side_effect=echo_call) as mock_run:
             result = runner.invoke(cli, ['start', '-b', 'claude', '--project', full_path, '--model', 'opus'])
 
         assert result.exit_code == 0
@@ -243,10 +243,7 @@ class TestCLIModelOption:
         pm.load()
         assert pm.data.model == 'opus'
 
-        # Verify --model passed to subprocess
-        cmd = mock_run.call_args[0][0]
-        assert '--model' in cmd
-        assert 'opus' in cmd
+        assert mock_run.call_args[0][0].model == 'opus'
 
     def test_start_invalid_model_rejected(self, runner, sample_epub, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
@@ -266,16 +263,13 @@ class TestCLIModelOption:
         project_dir = _get_project_dir(sample_epub)
         full_path = os.path.join(str(tmp_path), project_dir)
 
-        with patch('src.llm.cli.run_process', side_effect=echo_process) as mock_run:
+        with patch(CLAUDE_CALL, side_effect=echo_call) as mock_run:
             result = runner.invoke(cli, ['start', '-b', 'claude', '--project', full_path])
 
         assert result.exit_code == 0
         assert '使用模型：sonnet' in result.output
 
-        # Verify --model sonnet passed to subprocess
-        cmd = mock_run.call_args[0][0]
-        assert '--model' in cmd
-        assert 'sonnet' in cmd
+        assert mock_run.call_args[0][0].model == 'sonnet'
 
 
 class TestCLIWorkersOption:
@@ -287,7 +281,7 @@ class TestCLIWorkersOption:
         project_dir = _get_project_dir(sample_epub)
         full_path = os.path.join(str(tmp_path), project_dir)
 
-        with patch('src.llm.cli.run_process', side_effect=echo_process):
+        with patch(CLAUDE_CALL, side_effect=echo_call):
             result = runner.invoke(cli, ['start', '-b', 'claude', '--project', full_path, '--workers', '3'])
 
         assert result.exit_code == 0
@@ -301,7 +295,7 @@ class TestCLIWorkersOption:
         project_dir = _get_project_dir(sample_epub)
         full_path = os.path.join(str(tmp_path), project_dir)
 
-        with patch('src.llm.cli.run_process', side_effect=echo_process):
+        with patch(CLAUDE_CALL, side_effect=echo_call):
             result = runner.invoke(cli, ['start', '-b', 'claude', '--project', full_path])
 
         assert result.exit_code == 0
@@ -327,16 +321,16 @@ class TestCLIContext:
 
     @pytest.mark.parametrize('workers', ['1', '3'])
     def test_start_prompts(self, runner, tmp_path, make_context_project, workers):
-        from tests.conftest import fake_claude_run, assert_context_prompts
+        from tests.conftest import context_reply, assert_context_prompts
         project_dir = make_context_project(str(tmp_path / 'ctx'))
 
-        with patch('src.llm.cli.run_process',
-                   side_effect=fake_claude_run) as mock_run:
+        with patch(CLAUDE_CALL,
+                   side_effect=context_reply) as mock_run:
             result = runner.invoke(cli, ['start', '--project', project_dir,
                                          '--workers', workers])
 
         assert result.exit_code == 0, result.output
-        prompts = [c[0][0][2] for c in mock_run.call_args_list]
+        prompts = sent(mock_run)
         assert len(prompts) == 5
         assert_context_prompts(prompts, project_dir)
 
@@ -347,7 +341,7 @@ from src.core.project import SegmentStatus
 from src.llm import AuthError, RateLimitError, TransientError
 from src.llm.fake import FakeBackend
 from tests.conftest import (
-    echo_process, hold_lock_in_child, lock_free_for_other_process, use_fake_backend,
+    echo_call, hold_lock_in_child, lock_free_for_other_process, use_fake_backend,
 )
 
 

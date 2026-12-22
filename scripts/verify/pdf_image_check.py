@@ -54,6 +54,7 @@ import dataclasses
 import os
 import re
 import struct
+import subprocess
 import sys
 import tempfile
 import threading
@@ -65,7 +66,9 @@ sys.path.insert(0, ROOT)
 
 from src.llm import AuthError, BackendUnavailableError, Image, LLMRequest, Message  # noqa: E402
 from src.llm import copilot_models, copilot_sdk  # noqa: E402
-from src.llm.cli import run_process  # noqa: E402
+
+# Only for `copilot --version` (tests replace it)
+run_process = subprocess.run
 
 EXPECTED = 'BLUE 7419'
 PROMPT = 'What text is shown in the attached image? Answer with that text only.'
@@ -159,8 +162,8 @@ def session_folders() -> set | None:
 
 def copilot_version() -> str:
     try:
-        result = run_process(['copilot', '--version'], timeout=30, cwd=tempfile.gettempdir(),
-                             env=dict(os.environ))
+        result = run_process(['copilot', '--version'], capture_output=True, text=True, timeout=30,
+                             cwd=tempfile.gettempdir())
     except Exception as e:  # noqa: BLE001 - reported, the check goes on
         return f'unknown ({type(e).__name__})'
     lines = result.stdout.strip().splitlines()

@@ -21,12 +21,10 @@ from src.core.project import (
 from src.core.translator import TranslationEngine
 from src.glossary.term_extractor import TermExtractor
 from src.llm import (
-    EFFORT_LEVELS, KNOWN_LEVELS, LLMRequest, Message, ModelInfo,
+    EFFORT_LEVELS, KNOWN_LEVELS, ModelInfo,
 )
-from src.llm.claude_cli import LEAN_FLAGS
-from src.llm.cli import ProcessResult
 from src.llm.fake import FakeBackend
-from tests.conftest import like, use_fake_backend
+from tests.conftest import CLAUDE_CALL, echo_call, like, reply_of, use_fake_backend
 from tests.test_runtime import PROJECT, _make_project, _wait, fresh_tm  # noqa: F401
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -47,34 +45,18 @@ def _pm(path):
     return pm
 
 
-class Recorder:
-    """run_process stand-in: records command, environment and timeout of
-    every call and answers with `reply(cmd)`."""
-
-    def __init__(self, reply):
-        self.reply = reply
-        self.calls = []
-        self.lock = threading.Lock()
-
-    def __call__(self, cmd, *, timeout, cwd, env, cancel=None):
-        with self.lock:
-            self.calls.append({'cmd': cmd, 'env': env, 'timeout': timeout})
-        return self.reply(cmd)
-
-
-def _echo(cmd):
-    """A reply that passes the check: the protected paragraph of the prompt."""
-    prompt = cmd[2]
-    start = prompt.rindex('<p k=')
-    return ProcessResult(0, prompt[start:prompt.index('</p>', start) + 4], '')
-
-
 @pytest.fixture
 def recorder(monkeypatch):
+    """Answers the Claude provider's calls with `reply(request, cancel)`;
+    returns the list its requests are recorded in."""
     def install(reply):
-        rec = Recorder(reply)
-        monkeypatch.setattr('src.llm.cli.run_process', rec)
-        return rec
+        requests = []
+
+        def call(request, cancel):
+            requests.append(request)
+            return reply(request, cancel)
+        monkeypatch.setattr(CLAUDE_CALL, staticmethod(lambda *a: call(*a[-2:])))
+        return requests
     return install
 
 
@@ -109,52 +91,25 @@ class TestModelLevels:
         assert ModelInfo('a', 'b', 'c').efforts == ()
 
 
-# --- the exact command line and environment ----------------------------------------
+# --- what the provider's request carries -------------------------------------------
 
-def _request(effort):
-    return LLMRequest(system='', messages=[Message('user', 'P')], model='m', timeout=5,
-                      effort=effort)
+class TestRequests:
 
-
-class TestCommandLines:
-
-    def test_claude_flag(self):
-        backend = llm.backend_for('claude')
-        assert backend.build_command('P', _request('xhigh')) == [
-            'claude', '-p', 'P', '--model', 'm', '--effort', 'xhigh', *LEAN_FLAGS]
-        assert backend.build_command('P', _request(None)) == [
-            'claude', '-p', 'P', '--model', 'm', *LEAN_FLAGS]
-
-    def test_claude_environment(self, monkeypatch):
-        monkeypatch.setenv('CLAUDE_CODE_EFFORT_LEVEL', 'max')
-        monkeypatch.setenv('CLAUDECODE', '1')
-        monkeypatch.setenv('KEPT_VARIABLE', 'yes')
-        env = llm.backend_for('claude').environment()
-        assert 'CLAUDE_CODE_EFFORT_LEVEL' not in env and 'CLAUDECODE' not in env
-        assert env['KEPT_VARIABLE'] == 'yes'
-        assert env == {k: v for k, v in os.environ.items()
-                       if k not in ('CLAUDE_CODE_EFFORT_LEVEL', 'CLAUDECODE')}
-
-    @pytest.mark.parametrize('backend, model, effort, flags', [
-        (None, 'sonnet', None, ['--effort', 'low']),          # the default
-        (None, 'opus', 'max', ['--effort', 'max']),
-        (None, 'haiku', 'medium', ['--effort', 'medium']),
+    @pytest.mark.parametrize('backend, model, effort, level', [
+        (None, 'sonnet', None, 'low'),          # the default
+        (None, 'opus', 'max', 'max'),
+        (None, 'haiku', 'medium', 'medium'),
     ])
-    def test_project_call(self, tmp_path, recorder, monkeypatch, backend, model, effort, flags):
-        """From the stored settings to the program's arguments, environment
-        and timeout, through the engine a run builds."""
-        monkeypatch.setenv('CLAUDE_CODE_EFFORT_LEVEL', 'max')
+    def test_project_call(self, tmp_path, recorder, backend, model, effort, level):
+        """From the stored settings to the request, through the engine a run builds."""
         path = _make_project(tmp_path, n=1)
         pm = _pm(path)
         assert pm.select_model(backend, model, effort=effort, timeout=45)
-        rec = recorder(_echo)
+        requests = recorder(echo_call)
         engine = TranslationEngine(**pm.call_settings().call_args())
         engine.translate('Line 1.', html='<p>Line 1.</p>')
-        call, = rec.calls
-        assert call['cmd'][:5] == ['claude', '-p', call['cmd'][2], '--model', model]
-        assert call['cmd'][5:] == flags + list(LEAN_FLAGS)
-        assert call['timeout'] == 45
-        assert 'CLAUDE_CODE_EFFORT_LEVEL' not in call['env']
+        request, = requests
+        assert (request.model, request.effort, request.timeout) == (model, level, 45)
 
 
 # --- select_model with effort and timeout -------------------------------------------
@@ -415,7 +370,7 @@ class TestCLI:
 
     def test_start_shows_the_settings(self, tmp_path, recorder):
         path = _make_project(tmp_path, n=1)
-        recorder(_echo)
+        recorder(echo_call)
         result = CliRunner().invoke(translate.cli, ['start', '-p', path])
         assert '使用模型：sonnet（claude）\n推理強度：low，呼叫逾時：180 秒\n' in result.output
 
@@ -425,25 +380,23 @@ class TestCLI:
         pm = _pm(path)
         pm.select_model(None, 'opus', effort='high', timeout=75)
         pm.save()
-        rec = recorder(_echo)
+        rec = recorder(echo_call)
         result = CliRunner().invoke(translate.cli, ['start', '-p', path, '-w', workers])
         assert result.exit_code == 0, result.output
-        assert len(rec.calls) == 2
-        for call in rec.calls:
-            assert call['cmd'][3:7] == ['--model', 'opus', '--effort', 'high']
-            assert call['timeout'] == 75
+        assert len(rec) == 2
+        for call in rec:
+            assert (call.model, call.effort, call.timeout) == ('opus', 'high', 75)
 
     def test_glossary_extract_passes_effort_and_timeout(self, tmp_path, recorder):
         path = _make_project(tmp_path, n=1)
         pm = _pm(path)
         pm.select_model(None, 'opus', effort='medium', timeout=900)
         pm.save()
-        rec = recorder(lambda cmd: ProcessResult(0, '[]', ''))
+        rec = recorder(lambda *a: reply_of('[]'))
         result = CliRunner().invoke(translate.cli, ['glossary', 'extract', '-p', path])
         assert result.exit_code == 0, result.output
-        call, = rec.calls
-        assert call['cmd'][3:7] == ['--model', 'opus', '--effort', 'medium']
-        assert call['timeout'] == 900
+        call, = rec
+        assert (call.model, call.effort, call.timeout) == ('opus', 'medium', 900)
 
     def test_help(self):
         output = ' '.join(CliRunner().invoke(translate.cli, ['model', 'set', '--help']).output.split())
@@ -600,23 +553,21 @@ class TestWeb:
 
     def test_web_extraction_passes_effort_and_timeout(self, client, tmp_path, recorder):
         client.put(URL, json={'model': 'haiku', 'effort': 'medium', 'timeout': 333})
-        rec = recorder(lambda cmd: ProcessResult(0, '[]', ''))
+        rec = recorder(lambda *a: reply_of('[]'))
         assert client.post(f'/api/projects/{PROJECT}/glossary/extract').status_code == 200
         # the terminal status (the answer has no 'running' key)
         _wait(lambda: client.get(
             f'/api/projects/{PROJECT}/glossary/extract/status').get_json()['status'] == 'completed')
-        call, = rec.calls
-        assert call['cmd'][3:7] == ['--model', 'haiku', '--effort', 'medium']
-        assert call['timeout'] == 333
+        call, = rec
+        assert (call.model, call.effort, call.timeout) == ('haiku', 'medium', 333)
 
     def test_retranslate_passes_effort_and_timeout(self, client, recorder):
         client.put(URL, json={'model': 'opus', 'effort': 'max', 'timeout': 99})
-        rec = recorder(_echo)
+        rec = recorder(echo_call)
         answer = client.post(f'/api/projects/{PROJECT}/segments/c1_seg0001/retranslate')
         assert answer.status_code == 200, answer.get_json()
-        call, = rec.calls
-        assert call['cmd'][3:7] == ['--model', 'opus', '--effort', 'max']
-        assert call['timeout'] == 99
+        call, = rec
+        assert (call.model, call.effort, call.timeout) == ('opus', 'max', 99)
 
     def test_page(self, client):
         html = client.get(f'/project/{PROJECT}/translation').get_data(as_text=True)

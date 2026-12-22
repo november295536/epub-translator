@@ -1,6 +1,6 @@
-"""Image input (LLMRequest.images): only the Copilot SDK sends images, for the
-models whose ModelInfo has `images`; the CLI backends refuse them before
-starting a process; the event record keeps their count and size only."""
+"""Image input (LLMRequest.images): sent for the models whose ModelInfo has
+`images` (here through the Copilot SDK; the Claude provider:
+test_claude_sdk.py); the event record keeps their count and size only."""
 
 import base64
 import functools
@@ -14,7 +14,6 @@ import pytest
 
 import src.core.translator as translator
 import src.glossary.term_extractor as term_extractor
-import src.llm.cli as cli
 from src.core import events
 from src.core.events import RunEvents
 from src.core.stats import shape_problem
@@ -22,7 +21,8 @@ from src.llm import (
     BackendUnavailableError, CancelledError, Capabilities, Image, LLMRequest, Message, ModelInfo,
 )
 from src.llm import copilot_sdk
-from src.llm.claude_cli import ClaudeCLI
+from src.llm.claude_sdk import ClaudeSDK
+from src.llm.common import IMAGE_MAX_BYTES
 from src.llm.copilot_models import MODELS
 from src.llm.copilot_sdk import IMAGES_REFUSED_MESSAGE, CopilotSDK
 from src.llm.fake import FakeBackend
@@ -62,7 +62,7 @@ class TestDefaults:
 
     def test_capabilities(self):
         assert CopilotSDK.capabilities.images is True
-        assert ClaudeCLI.capabilities.images is False
+        assert ClaudeSDK.capabilities.images is True
         assert FakeBackend.capabilities.images is True
 
     def test_measured_models(self):
@@ -123,7 +123,7 @@ class TestCopilotSDK:
     @pytest.mark.parametrize('image', [
         Image(b'', 'image/png'), Image(b'%PDF', 'application/pdf'), Image(b'x', 'text/plain'),
         Image(b'x', ''), Image(b'x', 'image/'), Image(b'x', 'image/a/b'), Image(b'x', 'image/tiff'),
-        Image(b'x', 'image/gif'), Image(b'x' * (copilot_sdk.IMAGE_MAX_BYTES + 1), 'image/png')])
+        Image(b'x', 'image/gif'), Image(b'x' * (IMAGE_MAX_BYTES + 1), 'image/png')])
     def test_not_an_image_refused_before_any_client(self, monkeypatch, image):
         made = []
         monkeypatch.setattr(copilot_sdk, '_new_client', lambda: made.append(1))
@@ -140,7 +140,7 @@ class TestCopilotSDK:
         assert (attachment['mimeType'], attachment['displayName']) == (sent, name)
 
     def test_largest_image_accepted(self, client):  # noqa: F811
-        big = Image(b'x' * copilot_sdk.IMAGE_MAX_BYTES, 'image/png')
+        big = Image(b'x' * IMAGE_MAX_BYTES, 'image/png')
         CopilotSDK().complete(_req(images=[big]), threading.Event())
         assert len(client.sessions) == 1
 
@@ -190,29 +190,6 @@ class TestCopilotSDK:
     def test_model_without_images_still_takes_text(self, client):  # noqa: F811
         CopilotSDK().complete(_req(model='text-only'), threading.Event())
         assert len(client.sessions) == 1
-
-
-class TestCLIBackendsRefuse:
-
-    def test_refused_before_process(self, monkeypatch):
-        backend = ClaudeCLI()
-        started = []
-        monkeypatch.setattr(cli, 'run_process', lambda *a, **k: started.append(a))
-        model = backend.default_model
-        with pytest.raises(BackendUnavailableError) as raised:
-            backend.complete(_req(model=model, images=[PNG]), threading.Event())
-        assert str(raised.value) == 'Claude 目前不支援圖片'
-        assert started == []
-
-    def test_cancel_comes_first(self, monkeypatch):
-        backend = ClaudeCLI()
-        started = []
-        monkeypatch.setattr(cli, 'run_process', lambda *a, **k: started.append(a))
-        cancel = threading.Event()
-        cancel.set()
-        with pytest.raises(CancelledError, match='^cancelled$'):
-            backend.complete(_req(model=backend.default_model, images=[PNG]), cancel)
-        assert started == []
 
 
 class TestFakeBackend:
@@ -306,5 +283,5 @@ def test_model_api_images_per_backend():
     from src.core.translator import available_providers
     images = {b['name']: {m['alias']: m['images'] for m in b['models']}
               for b in available_providers()}
-    assert not any(images['claude'].values())
+    assert images['claude'] == {'sonnet': True, 'opus': True, 'haiku': True}
     assert images['copilot']['claude-sonnet-5.6'] is True

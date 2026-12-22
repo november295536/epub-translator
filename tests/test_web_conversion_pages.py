@@ -374,13 +374,18 @@ def test_the_model_choice(script):
         seen.push(role.providers.map(p => p.reason));
         role.pickProvider('copilot');   // the role's default
         seen.push(state(role), modelChoice(h.input.models, {...start, model: 'gone'}).value());
+        // a provider without the role's default: its model for pages
+        const other = modelChoice([{...h.input.models[0], page_model: 'm'}], {...start, model: 'x-2'},
+                                  {images: true, preferred: {model: 'elsewhere'}});
+        other.pickProvider('copilot');
+        seen.push(other.model);
         return seen;''', models=MODELS)
     assert out == [
         'Copilot，M，high', ['Copilot', 'X'],
         ['claude', 'opus', 'low'], [['Claude', ['sonnet', 'opus']]],
         ['copilot', 'x-2', None],
         [{'backend': 'claude', 'model': 'opus'}, {'effort': 'none'}, {'backend': 'copilot', 'model': 'x-2'}],
-        ['', '目前不支援圖片'], ['copilot', 'm', 'high'], None]
+        ['', '目前不支援圖片'], ['copilot', 'm', 'high'], None, 'm']
 
 
 def test_every_page_with_a_model_has_the_three_selects(client, converted):

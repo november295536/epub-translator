@@ -1,4 +1,4 @@
-"""Translation engine - calls Claude CLI to translate text segments."""
+"""Translation engine - calls the project's model provider to translate text segments."""
 
 from __future__ import annotations
 
@@ -71,7 +71,7 @@ _RESTRUCTURE_HTML = ('- 不要逐句對譯，先理解整段語意，再用自�
                      '可以在同一個區塊內合併、拆分句子或調整語序，但不可合併或拆分區塊')
 
 # Order kept in Phase 7 (plan/02-improvement-plan.md, Phase 7 part A): both
-# CLI backends send the prompt as one message, so moving text inside it is
+# The backends send the prompt as one message, so moving text inside it is
 # not expected to help caching, and moving the per-segment sections down
 # would put the HTML right after the context, with nothing marking where
 # the source starts.

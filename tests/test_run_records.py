@@ -166,12 +166,12 @@ def test_error_outcome(error, outcome):
 
 
 def test_backends_raise_call_timeout_on_timeout():
-    """Both process and SDK backends' timeouts are CallTimeoutError (a
-    TransientError, retried as before)."""
+    """Both backends' timeouts are CallTimeoutError (a TransientError,
+    retried like one)."""
     import inspect
-    from src.llm import cli, copilot_sdk
+    from src.llm import claude_sdk, copilot_sdk
     assert issubclass(CallTimeoutError, TransientError)
-    assert 'raise CallTimeoutError(' in inspect.getsource(cli.CLIBackend.complete)
+    assert 'raise CallTimeoutError(' in inspect.getsource(claude_sdk.ClaudeSDK.complete)
     assert inspect.getsource(copilot_sdk.CopilotSDK.complete).count('raise CallTimeoutError(') == 3
     assert isinstance(copilot_sdk._error(TimeoutError('slow'), []), CallTimeoutError)
 

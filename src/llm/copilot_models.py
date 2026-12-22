@@ -64,11 +64,3 @@ _EFFORT_REJECTED_PATTERN = re.compile(
     r'Reasoning effort ["\'][^"\']*["\'] is not supported for model'
     r'|does not support reasoning effort configuration', re.IGNORECASE)
 EFFORT_REJECTED_MESSAGE = 'Copilot 不接受此模型的推理強度設定，請改選推理強度或模型'
-
-# What looks like an e-mail address (an account name) in kept error text
-_EMAIL_PATTERN = re.compile(r'[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+')
-
-
-def redact(text: str) -> str:
-    """`text` with every e-mail-like string replaced by <redacted>."""
-    return _EMAIL_PATTERN.sub('<redacted>', text)

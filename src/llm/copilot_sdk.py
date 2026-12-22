@@ -60,10 +60,13 @@ from src.llm.base import (
     AuthError, BackendUnavailableError, CallTimeoutError, CancelledError, Capabilities, LLMError, LLMRequest,
     LLMResponse, ModelInfo, RateLimitError, RefusalError, TransientError, Usage,
 )
-from src.llm.cli import ERROR_CHARS, POLL_SECONDS, SYSTEM_PROMPT, flatten_prompt
+from src.llm.common import (
+    ERROR_CHARS, IMAGE_TYPES, IMAGES_REFUSED_MESSAGE, POLL_SECONDS, SYSTEM_PROMPT,
+    flatten_prompt, image_type, redact,
+)
 from src.llm.copilot_models import (
     _AUTH_PATTERN, _EFFORT_REJECTED_PATTERN, _RATE_LIMIT_PATTERN, _REFUSAL_PATTERN,
-    _UNAVAILABLE_PATTERN, AUTH_HINT, DEFAULT_MODEL, EFFORT_REJECTED_MESSAGE, MODELS, redact,
+    _UNAVAILABLE_PATTERN, AUTH_HINT, DEFAULT_MODEL, EFFORT_REJECTED_MESSAGE, MODELS,
 )
 
 # Bound on the abort and the wait for the session to go idle; it is then
@@ -83,11 +86,6 @@ MISSING_SDK_MESSAGE = ('找不到 Copilot SDK（Python 套件 microsoft-copilot-
                        '請在專案的虛擬環境執行 pip install -r requirements.txt')
 MISSING_CLI_MESSAGE = ('找不到 copilot 程式：Copilot SDK 以已安裝的 GitHub Copilot CLI 作為執行環境，'
                        '請先安裝 Copilot CLI 並執行 copilot login')
-# The image types sent (PNG measured: scripts/verify/pdf_image_check.py), by
-# the file extension of their display name, and the size of one image at most
-IMAGE_TYPES = {'image/png': 'png', 'image/jpeg': 'jpeg'}
-IMAGE_MAX_BYTES = 10 * 1024 * 1024
-IMAGES_REFUSED_MESSAGE = '此模型不接受圖片輸入（或未經測試），請改選模型'
 NOT_LOGGED_IN_MESSAGE = f'Copilot SDK 沒有已登入的帳號，{AUTH_HINT}'
 
 # The SDK logs failures it also raises (with tracebacks) and the runtime's
@@ -106,7 +104,7 @@ def _new_client():
     path = shutil.which('copilot')
     if path is None:
         raise BackendUnavailableError(MISSING_CLI_MESSAGE)
-    # A neutral working directory, as for the CLI backends
+    # A neutral working directory: away from the caller's repository
     return CopilotClient(mode='coding-agent', runtime=RuntimeConnection.for_spawned_stdio(
         path=path, working_directory=tempfile.gettempdir()))
 
@@ -132,24 +130,13 @@ def session_options(request: LLMRequest) -> dict:
     return options
 
 
-def _mime_type(image) -> str:
-    """The image's MIME type, normalised (no parameters, lower case);
-    ValueError (a caller's mistake: no call could take it) for an empty
-    image, one over IMAGE_MAX_BYTES or a type outside IMAGE_TYPES."""
-    mime = image.mime_type.split(';')[0].strip().lower()
-    if not image.data or len(image.data) > IMAGE_MAX_BYTES or mime not in IMAGE_TYPES:
-        raise ValueError(f'not an image this backend sends: {len(image.data)} bytes of '
-                         f'{image.mime_type!r} (PNG or JPEG, 1 byte to {IMAGE_MAX_BYTES} bytes)')
-    return mime
-
-
 def _attachments(request: LLMRequest) -> dict:
     """The `attachments` argument of `send_and_wait` for the request's
     images (inline base64 blobs); none without images. ValueError for an
-    image `_mime_type` refuses."""
+    image `image_type` refuses."""
     if not request.images:
         return {}
-    types = [_mime_type(image) for image in request.images]
+    types = [image_type(image) for image in request.images]
     return {'attachments': [
         {'type': 'blob', 'data': base64.b64encode(image.data).decode('ascii'),
          'mimeType': mime, 'displayName': f"page-{n}.{IMAGE_TYPES[mime]}"}
