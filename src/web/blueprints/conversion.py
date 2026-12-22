@@ -12,6 +12,7 @@ import os
 
 from flask import Blueprint, Response, abort, current_app, jsonify, request, send_file, send_from_directory, url_for
 
+from src.core.project import SettingError as TranslationSettingError
 from src.epub.extractor import EPUBError
 from src.llm.copilot_sdk import CopilotSDK
 from src.pdf import project as pdf_project
@@ -47,6 +48,7 @@ def _page_refused(e):
 @conversion_bp.errorhandler(ConversionError)
 @conversion_bp.errorhandler(EPUBError)
 @conversion_bp.errorhandler(pdf_settings.SettingError)
+@conversion_bp.errorhandler(TranslationSettingError)
 def _refused(e):
     return jsonify({'error': str(e)}), 400
 
@@ -111,6 +113,17 @@ def read_after(value) -> str | None:
     return value
 
 
+def read_translation(raw) -> dict | None:
+    """The `translation` of a request ({backend, model, effort}, all
+    optional; the values are checked by select_model's rules)."""
+    if raw is None:
+        return None
+    if (not isinstance(raw, dict) or not set(raw) <= {'backend', 'model', 'effort'}
+            or not all(v is None or isinstance(v, str) for v in raw.values())):
+        raise pdf_settings.SettingError('translation 只能有 backend、model、effort，且必須是文字')
+    return raw
+
+
 def _note(data: dict) -> str | None:
     note = data.get('note')
     if note is not None and not isinstance(note, str):
@@ -143,6 +156,7 @@ def conversion_data(project_name: str, project_dir: str) -> dict:
         'problems': [{'page': page, 'message': message} for page, message in info['problems']],
         'tokens': {'in': info['tokens_in'], 'out': info['tokens_out'], 'calls': info['calls']},
         'after': info['after'],
+        'translation': pdf_project.next_translation(project_dir),
         'epub_ready': _epub_ready(work, info['stage']),
     }
 
@@ -190,7 +204,7 @@ def conversion_stream(project_name: str):
 @conversion_bp.route(f'{BASE}/start', methods=['POST'])
 def start_conversion(project_name: str):
     """Start or resume. Body: `redo` (page numbers), `note` (for those
-    pages), `settings`, `after`; all optional."""
+    pages), `settings`, `after`, `translation`; all optional."""
     _project_dir(project_name)
     data = _body()
     redo = data.get('redo') or []
@@ -198,7 +212,8 @@ def start_conversion(project_name: str):
         raise pdf_project.PdfProjectError('redo 必須是頁碼清單')
     return _started(conversions.start(
         project_name, current_app.config['PROJECTS_DIR'], redo=set(redo), note=_note(data),
-        overrides=read_settings(data.get('settings')), after=read_after(data.get('after'))))
+        overrides=read_settings(data.get('settings')), after=read_after(data.get('after')),
+        translation=read_translation(data.get('translation'))))
 
 
 @conversion_bp.route(f'{BASE}/pause', methods=['POST'])
@@ -341,13 +356,14 @@ def save_structure(project_name: str):
 @conversion_bp.route(f'{BASE}/generate', methods=['POST'])
 def generate(project_name: str):
     """The EPUB and the translation project from the pages as they are (no
-    model call); with `start_translation` the translation starts too."""
+    model call), with `translation` settings if given; with `start_translation` the translation starts too."""
     project_dir = _project_dir(project_name)
     data = _body()
     workers = data.get('workers')
     if workers is not None and not _is_int(workers):
         raise pdf_project.PdfProjectError('workers 必須是整數')
-    result, created = pdf_project.generate(project_dir, busy=translating(project_name))
+    result, created = pdf_project.generate(project_dir, busy=translating(project_name),
+                                           translation=read_translation(data.get('translation')))
     translation = None
     if data.get('start_translation'):
         try:

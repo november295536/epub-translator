@@ -22,7 +22,7 @@ from src.pdf import project as pp
 from src.web.server import create_app
 
 from tests import pdf_fixtures as pf
-from tests.conftest import echo_reply, hold_lock_in_child, use_fake_backend
+from tests.conftest import echo_reply, hold_lock_in_child
 
 
 @pytest.fixture(autouse=True)
@@ -81,7 +81,7 @@ def test_converting_review_generate_translate_export(tmp_path, book):
     assert created.metadata['title'] == 'A Sample Book'
     assert any(s.get('passthrough') for s in raw['segments'])   # the code without a comment
 
-    with use_fake_backend(_echo_translator()):
+    with pf.use_translator(_echo_translator()):
         out = CliRunner().invoke(cli, ['start', '-p', project])
     assert out.exit_code == 0, out.output
     out = CliRunner().invoke(cli, ['export', '-p', project, '-f', 'chinese-only'])
@@ -375,7 +375,7 @@ def test_cli_review_status_redo_generate_start(cli_env, book):
     assert out.exit_code == 0, out.output
     assert '分段完成' in out.output
 
-    with use_fake_backend(_echo_translator()):
+    with pf.use_translator(_echo_translator()):
         out = CliRunner().invoke(cli, ['start', '-p', 'projects/book'])
     assert out.exit_code == 0, out.output
     out = CliRunner().invoke(cli, ['pdf', 'generate', '-p', 'projects/book'])
@@ -410,7 +410,8 @@ def test_generate_again_keeps_the_translation_settings(converted):
     pp.generate(converted)
     pm = ProjectManager(converted)
     pm.load()
-    assert pm.data.brief is None and pm.data.backend is None   # first creation: defaults
+    assert pm.data.brief is None                               # first creation: the conversion's backend
+    assert (pm.data.backend, pm.data.model) == ('copilot-sdk', 'claude-sonnet-5.5')
     pm.select_model('copilot-sdk', 'gpt-6.2-sol', effort='high', timeout=600)
     pm.set_brief('A field guide.')
     pm.save()
@@ -444,7 +445,7 @@ def test_translation_refused_while_the_epub_is_older_than_the_pages(converted, m
         assert response.status_code == 409 and 'pdf generate' in response.get_json()['error']
     assert not pp.translation_started(converted)
     pp.generate(converted)                                        # the conversion is not locked
-    with use_fake_backend(_echo_translator()):
+    with pf.use_translator(_echo_translator()):
         out = CliRunner().invoke(cli, ['start', '-p', converted])
     assert out.exit_code == 0, out.output
 
@@ -456,7 +457,7 @@ def test_a_conversion_change_during_a_retranslation_drops_its_result(converted):
     def answer(request):
         pp.edit_page(converted, 1, '<p>Edited meanwhile.</p>')
         return echo_reply(request.messages[0].content)
-    with use_fake_backend(FakeBackend(responder=answer)), _web(converted) as client:
+    with pf.use_translator(FakeBackend(responder=answer)), _web(converted) as client:
         response = client.post(f'/api/projects/book/segments/{seg.segment_id}/retranslate')
     assert response.status_code == 409 and 'pdf generate' in response.get_json()['error']
     assert not pp.translation_started(converted)

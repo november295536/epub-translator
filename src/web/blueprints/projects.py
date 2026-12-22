@@ -16,7 +16,7 @@ from src.epub.extractor import EPUBError, EPUBExtractor
 from src.pdf import project as pdf_project
 from src.pdf.extract import missing_requirements
 from src.pdf.probe import MUPDF_LOCK, open_pdf
-from src.web.blueprints.conversion import read_after, read_settings
+from src.web.blueprints.conversion import read_after, read_settings, read_translation
 from src.web.conversion_tasks import conversions, project_kind
 from src.web.tasks import TaskManager
 
@@ -185,7 +185,7 @@ def _pdf_metadata(path: str):
 @projects_bp.route('/api/projects', methods=['POST'])
 def create_project():
     """Create a new translation project from an uploaded EPUB, or a PDF
-    project (`after`, `settings`) whose conversion then starts."""
+    project (`after`, `settings`, `translation`) whose conversion then starts."""
     data = request.get_json()
     if not data or 'epub_path' not in data:
         return jsonify({'error': '未提供 EPUB 路徑'}), 400
@@ -261,7 +261,8 @@ def _create_pdf_project(pdf_path: str, data: dict):
         with project_mutex(project_dir):
             if _project_exists(project_dir):   # never replaced
                 return jsonify({'error': f'同名的專案已存在：{project_name}；請改用其他專案名稱'}), 409
-            pdf_project.create(pdf_path, project_dir, read_settings(data.get('settings')), after)
+            pdf_project.create(pdf_path, project_dir, read_settings(data.get('settings')), after,
+                               read_translation(data.get('translation')))
             task = conversions.start(project_name, projects_dir)
     except ProjectLockedError:
         raise   # 409 (server.py)

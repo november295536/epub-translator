@@ -23,7 +23,7 @@ from src.web.server import create_app
 from src.web.tasks import TaskManager
 
 from tests import pdf_fixtures as pf
-from tests.conftest import echo_reply, use_fake_backend
+from tests.conftest import echo_reply
 
 API = '/api/projects/book/conversion'
 WAIT = 20
@@ -113,7 +113,7 @@ def _statuses(client):
 
 
 def _echo():
-    return use_fake_backend(FakeBackend(responder=lambda r: echo_reply(r.messages[0].content)))
+    return pf.use_translator(FakeBackend(responder=lambda r: echo_reply(r.messages[0].content)))
 
 
 def _translated(name='book'):
@@ -281,6 +281,57 @@ def test_after_translate_stops_at_review_on_a_failed_page(client, tmp_path, proj
     backend(FakeBackend(responder=pf.responder()))
     client.post(f'{API}/pages/4/redo', json={})
     assert _ended(project)['state'] == 'completed' and pp.stage(project) == 'review'
+
+
+# --- the translation settings of the generated project ---------------------------------------
+
+def _model(project):
+    data = ProjectManager(project).load()
+    return data.backend, data.model, data.effort
+
+
+def test_the_first_generate_takes_the_copilot_sdk_default_and_later_ones_keep_the_projects(client, converted):
+    assert client.get(API).get_json()['translation'] == {
+        'backend': 'copilot-sdk', 'model': 'claude-sonnet-5.5', 'effort': 'low'}
+    assert client.post(f'{API}/generate', json={}).status_code == 200
+    assert _model(converted) == ('copilot-sdk', 'claude-sonnet-5.5', None)
+    client.put('/api/projects/book/model', json={'model': 'gpt-6.2-sol', 'effort': 'high'})   # by hand
+    chosen = {'backend': 'copilot-sdk', 'model': 'gpt-6.2-sol', 'effort': 'high'}
+    assert client.get(API).get_json()['translation'] == chosen
+    assert client.post(f'{API}/generate', json={}).status_code == 200
+    assert _model(converted) == tuple(chosen.values())
+    # named by generate: those
+    assert client.post(f'{API}/generate', json={'translation': {'model': 'claude-opus-5.5'}}).status_code == 200
+    assert _model(converted) == ('copilot-sdk', 'claude-opus-5.5', 'high')
+
+
+def test_a_chosen_model_reaches_the_automatic_translation(client, tmp_path, project, backend):
+    held = backend(HeldBackend({1, 2, 3, 4, 5}))
+    _create(client, tmp_path, after='translate', translation={'backend': 'claude-cli', 'model': 'opus'})
+    assert held.held.wait(WAIT)
+    client.post(f'{API}/pause')
+    _ended(project)
+    assert client.get(API).get_json()['translation']['model'] == 'opus'
+    backend(FakeBackend(responder=pf.responder()))
+    with _echo():
+        client.post(f'{API}/start', json={'translation': {'effort': 'high'}})   # the model stays chosen
+        assert _ended(project)['state'] == 'completed'
+        _translated()
+    assert _model(project) == ('claude-cli', 'opus', 'high')
+    assert pp.read_state(project)['translation'] is None      # used up: the project's own count now
+
+
+def test_a_refused_translation_setting_changes_nothing(client, tmp_path, project, converted):
+    state = open(os.path.join(project, 'conversion', 'state.json')).read()
+    path = _upload(client, tmp_path)['path']
+    for bad in ({'model': 'gpt-4'}, {'backend': 'none'}, {'model': 'grok-4.7', 'effort': 'max'}, {'timeout': '9'}, 'x'):
+        for url in (f'{API}/start', f'{API}/generate'):
+            assert client.post(url, json={'translation': bad}).status_code == 400, bad
+        created = client.post('/api/projects', json={'epub_path': path, 'project_name': 'other', 'translation': bad})
+        assert created.status_code == 400
+    assert open(os.path.join(project, 'conversion', 'state.json')).read() == state
+    assert not ProjectManager(project).exists()
+    assert not os.path.exists(os.path.join(os.path.dirname(project), 'other'))
 
 
 # --- review of a page -----------------------------------------------------------------------

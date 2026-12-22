@@ -315,20 +315,31 @@ projects/<name>/project.json        written by generate, as `init` does
   entry's `problems`; issue `fix_rejected`, or `fix_failed` when no fix reply came; a failed
   page's `gate_problems`), so review shows why a page is disputed; `events.jsonl` keeps the code.
 
-## 8. Web (PR 3)
+## 8. Web (PR 3, 2.4.0)
 
-- `/new`: accept a PDF (upload), create the project in stage `converting`, start the conversion
-  task (coordinator + workers like the translation task; pause / resume; SSE progress).
-- `/project/<name>/conversion`: page grid by status (filter disputed / failed), totals, start /
-  pause, **Generate EPUB** button with "start translation afterwards" checkbox. Shown instead of
-  the translation pages while the stage is not `generated`.
-- `/project/<name>/conversion/page/<n>`: page image | rendered XHTML side by side, the check's
-  issues, an XHTML editor (saved through the same shape gate; status `edited`), **Redo** with an
-  optional note, **Approve**.
-- `/project/<name>/conversion/structure`: the structure as an editable list (level, label,
-  title, printed page, PDF page), save (pages using changed entries become stale).
-- After generation the project behaves like any other; the conversion pages stay readable,
-  read-only once translation started.
+One product and one flow: PDF → EPUB → Traditional Chinese in one project; an EPUB project has
+the last steps only.
+
+- **Pages**: the whole web interface is redesigned; a project's steps are a rail in its header
+  (PDF: convert, check pages, generate EPUB; then for every project glossary, translate, review,
+  export). The overview page is removed: a project opens at its current step. Review saves edits
+  by itself (status unchanged) and has one button, approve; a save the structural check refuses
+  shows the reason and keeps the text in the editor.
+- **New**: a PDF upload creates the project and starts the conversion, with `after`: stop for the
+  review, or generate and translate at once. The latter stops at the review when a page is
+  `failed` (its text would be missing, and the translation locks the pages).
+- **Conversion**: pages by status, totals, pause / continue; per page the image beside the
+  preview (model output, sanitised), the check's issues, an XHTML editor through the shape gate,
+  redo with a note, approve; the structure as an editable list; generate, optionally starting the
+  translation; download of the EPUB. Read-only once translation started.
+- **Task** (`src/web/conversion_tasks.py`): one per project in the server process, a thread around
+  `project.convert`; a pause cancels the run (`cancel` event of `pipeline.run`) and a start
+  resumes it from the page files, also after a server restart; an expired login or unavailable
+  backend pauses with its message; progress over SSE. PyMuPDF and Docling run one at a time.
+- **Translation settings**: a first generate gives the project `copilot-sdk` with its default
+  model (the conversion needs that backend anyway; CLI too); create, start and generate take
+  another `translation` {backend, model, effort}; later generates keep the project's own.
+- API: `src/web/blueprints/conversion.py`, listed in CLAUDE.md.
 
 ## 9. Pull requests and acceptance
 

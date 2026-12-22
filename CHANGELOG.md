@@ -16,6 +16,11 @@ Newest first. Each pull request that changes `src/`, `translate.py` or
   structure, generate (optionally starting the translation) and the EPUB.
   `after: "translate"` (stored in `conversion/state.json`) generates and
   translates by itself when the conversion completes, unless a page failed.
+- The first generate of a PDF project (web and CLI) sets the translation
+  backend to `copilot-sdk` with its default model, which the conversion needs
+  anyway, instead of `claude-cli`; later ones keep the project's own settings.
+  `translation` ({backend, model, effort}) in the create, start and generate
+  requests chooses others (the rules of `model set`).
 - The project list and `GET /api/projects/<name>` include PDF projects without
   an EPUB and say `kind`, `stage`, `locked` and `conversion`; a project whose
   conversion runs cannot be deleted.

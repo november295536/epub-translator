@@ -130,7 +130,7 @@ class ConversionManager:
 
     def start(self, project_name: str, projects_dir: str, *, redo: set[int] | frozenset = frozenset(),
               note: str | None = None, overrides: dict | None = None,
-              after: str | None = None) -> ConversionTask:
+              after: str | None = None, translation: dict | None = None) -> ConversionTask:
         """Start (or resume) the conversion in a thread. Refusals come here,
         before anything runs: ProjectLockedError (also: running already),
         ConversionLockedError, PdfProjectError, SettingError."""
@@ -145,9 +145,9 @@ class ConversionManager:
             if self.active(task.project_dir):
                 raise ProjectLockedError('轉換已在進行中')
             pdf_project.check_convert(task.project_dir, redo=redo, note=note, overrides=overrides,
-                                      busy=translating(project_name))
+                                      translation=translation, busy=translating(project_name))
             self._cancel_at_exit()
-            threading.Thread(target=self._run, args=(task, redo, note, overrides, after),
+            threading.Thread(target=self._run, args=(task, redo, note, overrides, after, translation),
                              daemon=True).start()
             self._tasks[os.path.realpath(task.project_dir)] = task
         return task
@@ -159,13 +159,13 @@ class ConversionManager:
             self._exit_hook = True
             threading._register_atexit(lambda: [t.cancel.set() for t in self._tasks.values()])
 
-    def _run(self, task: ConversionTask, redo, note, overrides, after) -> None:
+    def _run(self, task: ConversionTask, redo, note, overrides, after, translation) -> None:
         end = ('failed', '轉換意外中止')
         project_dir, busy = task.project_dir, translating(task.project_name)
         logger.info('PDF 轉換開始: %s', task.project_name)
         try:
             result = pdf_project.convert(project_dir, redo=redo, note=note, overrides=overrides, after=after,
-                                         progress=task.say, busy=busy, cancel=task.cancel, observe=task.observe)
+                                         translation=translation, progress=task.say, busy=busy, cancel=task.cancel, observe=task.observe)
             translate = pdf_project.read_state(project_dir).get('after') == 'translate'
             with task._lock:
                 if translate and task.cancel.is_set():
