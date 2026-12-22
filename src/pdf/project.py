@@ -32,12 +32,14 @@ import threading
 import uuid
 from collections.abc import Callable
 
+import src.llm as llm
 from src.core import create as project_create
-from src.core.project import (ProjectLock, ProjectLockedError, ProjectManager, SegmentStatus,
-                              project_mutex, sha256_file)
+from src.core.project import (ProjectData, ProjectLock, ProjectLockedError, ProjectManager, SegmentStatus,
+                              call_settings, project_mutex, sha256_file)
 from src.pdf import pipeline
-from src.pdf.probe import open_pdf
-from src.pdf.settings import merge
+from src.pdf.pages import page_status
+from src.pdf.probe import count_pages
+from src.pdf.settings import BACKEND, SettingError, merge
 from src.pdf.workdir import WorkDir
 from src.pdf.xhtml import clean_reply, shape_problems
 
@@ -47,6 +49,9 @@ STATE_FILE = 'state.json'
 BOOK_EPUB = 'book.epub'          # the last generated EPUB, in the conversion directory
 STAGES = ('converting', 'review', 'generated')
 STATE_VERSION = 1
+# What follows a completed conversion in the web: stop for the review, or
+# generate and translate at once (kept in state.json, so a resumed run knows)
+AFTER = ('review', 'translate')
 NOTE_MAX = 2000
 
 
@@ -112,7 +117,7 @@ def translation_refused(project_dir: str) -> str | None:
     Callers check it under the project lock (CLI start, web start and
     retranslate, review save/approve); also while this process changes the
     conversion (a generate replaces project.json; never blocks)."""
-    if _changing(project_dir):
+    if changing(project_dir):
         return 'PDF 轉換正在變更中，請稍候再試'
     current = stage(project_dir)
     if current is None or current == 'generated':
@@ -133,7 +138,7 @@ def _change_lock(project_dir: str) -> threading.Lock:
         return _changes.setdefault(key, threading.Lock())
 
 
-def _changing(project_dir: str) -> bool:
+def changing(project_dir: str) -> bool:
     """Whether a conversion change of the project runs in this process."""
     with _changes_guard:
         lock = _changes.get(os.path.realpath(project_dir))
@@ -193,14 +198,20 @@ class _Change:
         self.change.release()
 
 
-def create(pdf_path: str, project_dir: str, overrides: dict | None = None) -> None:
+def create(pdf_path: str, project_dir: str, overrides: dict | None = None,
+           after: str = 'review', translation: dict | None = None) -> None:
     """A new PDF project in stage `converting`: the PDF copied in, the
-    settings stored (validated first: SettingError leaves nothing). Raises
-    PdfProjectError when the directory already holds a project."""
+    settings stored (validated first: SettingError leaves nothing). `after`:
+    see AFTER; `translation`: see _translation_data. Raises PdfProjectError when the directory already holds a
+    project or the PDF needs a password."""
     if is_pdf_project(project_dir) or ProjectManager(project_dir).exists():
         raise PdfProjectError(f'專案已存在：{project_dir}')
     settings = merge(None, overrides or {})
-    open_pdf(pdf_path).close()   # not a PDF: raises before anything is written
+    chosen = _choice(_translation_data(project_dir, translation)) if translation else None
+    count = count_pages(pdf_path)   # not a PDF: raises before anything is written
+    if count is None:
+        raise PdfProjectError('PDF 有密碼保護，無法讀取')
+    _check_ranges(settings, count)
     os.makedirs(project_dir, exist_ok=True)
     with ProjectLock(project_dir):
         work = work_dir(project_dir)
@@ -209,7 +220,8 @@ def create(pdf_path: str, project_dir: str, overrides: dict | None = None) -> No
         shutil.copyfile(pdf_path, tmp)
         os.replace(tmp, work.source_pdf)
         work.write_json('settings.json', settings)
-        _write_state(work, {'version': STATE_VERSION}, stage='converting', problems=[])
+        _write_state(work, {'version': STATE_VERSION}, stage='converting', problems=[], after=after,
+                     translation=chosen)
 
 
 def same_pdf(project_dir: str, pdf_path: str) -> bool:
@@ -218,64 +230,159 @@ def same_pdf(project_dir: str, pdf_path: str) -> bool:
 
 def convert(project_dir: str, *, redo: set[int] | frozenset = frozenset(), note: str | None = None,
             overrides: dict | None = None, progress=lambda _msg: None, backend=None,
-            busy: Callable[[], bool] | None = None) -> pipeline.Result:
+            busy: Callable[[], bool] | None = None, cancel: threading.Event | None = None,
+            observe=lambda _event, _data: None, after: str | None = None,
+            translation: dict | None = None) -> pipeline.Result:
     """Run the conversion (resume): pages missing, failed or stale, and the
     pages in `redo` (also edited/approved ones), whose rebuild gets `note`.
     The overrides are checked first (SettingError changes nothing); the
     stage is `converting` while the run goes on and becomes `review` only
     when it completes, so an interrupted run (new settings stored, pages
-    missing) cannot be generated. `busy`: see _Change. Raises
+    missing) cannot be generated. `busy`: see _Change; `cancel`, `observe`:
+    see pipeline.run. The redo pages with their note are kept in the state
+    until their page record is written, and taken up by the next run when
+    this one is interrupted; `redo_only` in the state: the run began from a
+    completed conversion only to redo pages (see _settle). `after` (None: as stored) is stored, but a redo
+    sets it to `review` (a person is looking at pages), as does a run that
+    leaves a failed page: its text would be missing from the translation,
+    which then locks the page. `translation`: see
+    _translation_data, kept in the state for the next generate. Raises
     ConversionLockedError, ProjectLockedError, PdfProjectError (a page past
     the end, a note too long), SettingError, and what pipeline.run raises
     (pages done are kept)."""
-    if note is not None and len(note) > NOTE_MAX:
-        raise PdfProjectError(f'說明太長（最多 {NOTE_MAX} 字元）')
     change = _Change(project_dir, busy)
     with change as (work, state):
-        if redo:
-            count = page_count(work)
-            if count is not None and max(redo) > count:
-                raise PdfProjectError(f'頁碼超出範圍：這本 PDF 有 {count} 頁')
-        merge(work.read_json('settings.json'), overrides or {})   # raises SettingError
-        state = change.write_state(work, state, stage='converting')
-        notes = {p: note for p in redo} if note else None
-        result = pipeline.run(work.source_pdf, work, out=work.file(BOOK_EPUB), redo=set(redo),
-                              overrides=overrides, progress=progress, backend=backend, notes=notes)
-        change.write_state(work, state, stage='review', problems=[list(p) for p in result.problems])
+        _check_convert(work, redo, note, overrides)
+        chosen = state.get('translation')
+        if translation:
+            chosen = _choice(_translation_data(project_dir, chosen, translation))
+        # Whether a cancelled redo is all that keeps the stage from `review`
+        redo_only = (not any(v is not None for v in (overrides or {}).values())
+                     and (bool(redo) if state['stage'] != 'converting' else bool(state.get('redo_only'))))
+        waiting = {**(state.get('redo') or {}), **{str(p): note for p in sorted(redo)}}
+        state = change.write_state(work, state, stage='converting', translation=chosen, redo=dict(waiting),
+                                   redo_only=redo_only,
+                                   after='review' if redo else after or state.get('after') or 'review')
+
+        def seen(event: str, data: dict) -> None:   # `page`: one at a time (run_pages' lock)
+            if event == 'page' and str(data['n']) in waiting:
+                del waiting[str(data['n'])]
+                change.write_state(work, state, redo=dict(waiting))
+            observe(event, data)
+        result = pipeline.run(work.source_pdf, work, out=work.file(BOOK_EPUB), redo=set(map(int, waiting)),
+                              overrides=overrides, progress=progress, backend=backend,
+                              notes={int(p): n for p, n in waiting.items() if n}, cancel=cancel, observe=seen)
+        change.write_state(work, state, stage='review', problems=[list(p) for p in result.problems], redo={},
+                           redo_only=False,
+                           after='review' if result.pages.get('failed') else state['after'])
         return result
+
+
+def _check_convert(work: WorkDir, redo, note: str | None, overrides: dict | None) -> None:
+    if note is not None and len(note) > NOTE_MAX:
+        raise PdfProjectError(f'說明太長（最多 {NOTE_MAX} 字元）')
+    count = page_count(work)
+    if redo and (min(redo) < 1 or (count is not None and max(redo) > count)):
+        raise PdfProjectError(f'頁碼超出範圍：這本 PDF 有 {count or "?"} 頁')
+    merge(work.read_json('settings.json'), overrides or {})   # raises SettingError
+    if any(isinstance((overrides or {}).get(key), list) for key in RANGES):
+        if count is None:   # not probed yet
+            count = count_pages(work.source_pdf)
+        _check_ranges(overrides, count)
+
+
+RANGES = {'pages': '頁面範圍', 'toc_pages': '目錄所在頁'}
+
+
+def _check_ranges(settings: dict, count: int) -> None:
+    """SettingError for a page range past the end of the PDF."""
+    for key, label in RANGES.items():
+        value = settings.get(key)
+        if isinstance(value, list) and value[1] > count:
+            raise SettingError(f'{label} {value[0]}-{value[1]} 超出範圍：這本 PDF 有 {count} 頁')
+
+
+def check_convert(project_dir: str, *, redo: set[int] | frozenset = frozenset(), note: str | None = None,
+                  overrides: dict | None = None, translation: dict | None = None,
+                  busy: Callable[[], bool] | None = None) -> None:
+    """Raise what `convert` with these arguments would refuse before it
+    starts (the web answers with it; the run itself goes on in a thread)."""
+    with _Change(project_dir, busy) as (work, state):
+        _check_convert(work, redo, note, overrides)
+        _translation_data(project_dir, state.get('translation'), translation)
 
 
 # The translation settings a regenerated project keeps (model set, brief set)
 KEPT_SETTINGS = ('backend', 'model', 'effort', 'timeout', 'brief')
 
 
-def generate(project_dir: str, progress=lambda _msg: None,
-             busy: Callable[[], bool] | None = None) -> tuple[pipeline.Result, project_create.Created]:
+def _translation_data(project_dir: str, *choices: dict | None) -> ProjectData:
+    """The settings the generated project gets, as a ProjectData: those of
+    its project.json, or for a first generate the conversion's backend with
+    its default model (a PDF project needs that backend anyway); then each
+    choice ({backend, model, effort}, all optional) by the rules of
+    select_model (its SettingError). Nothing is saved."""
+    pm = ProjectManager(project_dir)
+    if pm.exists():
+        pm.load()
+    else:
+        pm.data = ProjectData(epub_path='', project_dir=project_dir)
+        pm.select_model(BACKEND, None)
+    for choice in choices:
+        if choice:
+            pm.select_model(choice.get('backend'), choice.get('model'), effort=choice.get('effort'))
+    return pm.data
+
+
+def _choice(data: ProjectData) -> dict:
+    settings = call_settings(data)
+    return {'backend': settings.backend or llm.default_backend().name, 'model': settings.model,
+            'effort': settings.effort}
+
+
+def default_translation() -> dict:
+    """{backend, model, effort} a first generate gives without a choice."""
+    pm = ProjectManager('')
+    pm.data = ProjectData(epub_path='', project_dir='')
+    pm.select_model(BACKEND, None)
+    return _choice(pm.data)
+
+
+def next_translation(project_dir: str) -> dict:
+    """{backend, model, effort} the next generate gives the project."""
+    return _choice(_translation_data(project_dir, read_state(project_dir).get('translation')))
+
+
+def generate(project_dir: str, progress=lambda _msg: None, busy: Callable[[], bool] | None = None,
+             translation: dict | None = None) -> tuple[pipeline.Result, project_create.Created]:
     """Assemble the EPUB from the page files as they are and create the
     translation project from it (as `init`; an existing project.json and
     source.epub are replaced, glossary.json and the translation settings
     (KEPT_SETTINGS) kept, the event record set aside). Refused while pages
-    are to be converted (stage `converting`). `busy`: see _Change. Raises
-    ConversionLockedError, ProjectLockedError, PdfProjectError,
+    are to be converted (stage `converting`). The translation settings of
+    a first generate, and the choices (the one in the state, used up here,
+    then `translation`): see _translation_data. `busy`: see _Change. Raises
+    SettingError (nothing changed), ConversionLockedError, ProjectLockedError, PdfProjectError,
     pipeline.ConversionError, EPUBError."""
     change = _Change(project_dir, busy)
     with change as (work, state):
         if state['stage'] == 'converting':
             raise PdfProjectError('還有頁面要轉換（或書籍結構改過）：先執行轉換，再產生 EPUB')
+        choices = (state.get('translation'), translation)
+        _translation_data(project_dir, *choices)   # refused before anything is written
         result = pipeline.run(work.source_pdf, work, out=work.file(BOOK_EPUB), from_step='generate',
                               progress=progress, backend=_NoCalls())
         with change.mutex:
             # checked again: the mutex was free while the EPUB was assembled
             change._check_busy()
             change._check_started()
-            old = ProjectManager(project_dir)
-            kept = old.load() if old.exists() else None
+            data = _translation_data(project_dir, *choices)
             created = project_create.create_project(project_dir, result.epub)
-            if kept is not None:
-                for name in KEPT_SETTINGS:
-                    setattr(created.pm.data, name, getattr(kept, name))
-                created.pm.save()
-            _write_state(work, state, stage='generated', problems=[list(p) for p in result.problems])
+            for name in KEPT_SETTINGS:
+                setattr(created.pm.data, name, getattr(data, name))
+            created.pm.save()
+            _write_state(work, state, stage='generated', after='review', translation=None,
+                         problems=[list(p) for p in result.problems])
         return result, created
 
 
@@ -300,9 +407,9 @@ def edit_page(project_dir: str, page: int, xhtml: str,
     with change as (work, state), change.mutex:
         record = _record(work, page)
         record.update(status='edited', xhtml=xhtml)
-        work.write_page(page, record)
+        _settle(work, state, page, record)
         if state['stage'] == 'generated':
-            _write_state(work, state, stage='review')
+            _write_state(work, read_state(project_dir), stage='review')
         return record
 
 
@@ -311,13 +418,25 @@ def approve_page(project_dir: str, page: int, busy: Callable[[], bool] | None = 
     runs unless redone by name). A page without XHTML (failed) cannot be
     approved: redo or edit it. Returns the page record."""
     change = _Change(project_dir, busy)
-    with change as (work, _state), change.mutex:
+    with change as (work, state), change.mutex:
         record = _record(work, page)
         if record.get('status') == 'failed' and not (record.get('xhtml') or '').strip():
             raise PdfProjectError(f'第 {page} 頁沒有內容可核可：請重做或編輯')
         record['status'] = 'approved'
-        work.write_page(page, record)
+        _settle(work, state, page, record)
         return record
+
+
+def _settle(work: WorkDir, state: dict, page: int, record: dict) -> None:
+    """Write a page a person decided on: a redo that failed is history, and
+    one still waiting (an interrupted run) must not overwrite it. With the
+    last one of a redo-only run cancelled the conversion is complete again."""
+    record['issues'] = [i for i in record.get('issues') or [] if i.get('kind') != 'redo_failed']
+    work.write_page(page, record)
+    if str(page) in (state.get('redo') or {}):
+        waiting = {p: n for p, n in state['redo'].items() if p != str(page)}
+        back = {'stage': 'review', 'redo_only': False} if state.get('redo_only') and not waiting else {}
+        _write_state(work, state, redo=waiting, **back)
 
 
 def _record(work: WorkDir, page: int) -> dict:
@@ -352,7 +471,7 @@ def save_structure(project_dir: str, entries: list[dict],
         elif structure.get('source') == 'inferred':
             structure['source'] = 'edited'
         work.write_json('structure.json', structure)
-        _write_state(work, state, stage='converting')
+        _write_state(work, state, stage='converting', redo_only=False)
         return structure
 
 
@@ -384,9 +503,19 @@ def page_count(work: WorkDir) -> int | None:
     return probe['pages'] if probe else None
 
 
+def book_info(project_dir: str) -> tuple[str, str | None]:
+    """(title, author) of a PDF project before its EPUB exists: the
+    settings, else the PDF metadata, else the directory name / None."""
+    work = work_dir(project_dir)
+    settings = work.read_json('settings.json') or {}
+    meta = (work.read_json('probe.json') or {}).get('metadata') or {}
+    return (settings.get('title') or meta.get('title') or os.path.basename(os.path.normpath(project_dir)),
+            settings.get('author') or meta.get('author'))
+
+
 def status(project_dir: str) -> dict:
     """The conversion at a glance: stage, page counts by status (`missing`:
-    not converted yet), the disputed and failed pages, tokens and calls,
+    not converted yet), each page's status as the web shows it, the disputed and failed pages, tokens and calls,
     the structure's source, the problems of the last assembly, and whether
     translation started (the conversion is then locked)."""
     state = read_state(project_dir)
@@ -396,6 +525,7 @@ def status(project_dir: str) -> dict:
     first, last = settings.get('pages') or [1, count or 0]
     last = min(last, count or 0)
     counts: dict = {}
+    statuses: dict = {}
     lists: dict = {'disputed': [], 'failed': []}
     tokens_in = tokens_out = calls = 0
     structure = work.read_json('structure.json')
@@ -407,6 +537,7 @@ def status(project_dir: str) -> dict:
         record = work.read_page(p)
         st = record['status'] if record else 'missing'
         counts[st] = counts.get(st, 0) + 1
+        statuses[p] = page_status(record)
         if st in lists:
             lists[st].append(p)
         for c in (record or {}).get('calls') or []:
@@ -418,14 +549,17 @@ def status(project_dir: str) -> dict:
         'pages': count,
         'range': [first, last] if count else None,
         'counts': counts,
+        'statuses': statuses,
         'disputed': lists['disputed'],
         'failed': lists['failed'],
+        'redo': sorted(int(p) for p in state.get('redo') or {}),   # asked for, not done yet
         'calls': calls,
         'tokens_in': tokens_in,
         'tokens_out': tokens_out,
         'structure': (structure or {}).get('source'),
         'entries': len((structure or {}).get('entries') or []),
         'problems': state.get('problems') or [],
+        'after': state.get('after') or 'review',
         'project': ProjectManager(project_dir).exists(),
         'translation_started': translation_started(project_dir),
     }

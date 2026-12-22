@@ -606,9 +606,9 @@ class TestStatsWeb:
         assert page.status_code == 200
         html = page.get_data(as_text=True)
         assert 'statsController' in html and f'/api/projects/{PROJECT}/stats' in html
-        assert f'href="/project/{PROJECT}/stats"' in html  # the tab
-        assert client.get(f'/project/{PROJECT}/overview').get_data(as_text=True).count(
-            f'/project/{PROJECT}/stats') == 1
+        assert f'href="/project/{PROJECT}/stats"' in html  # the link of the header
+        assert client.get(f'/project/{PROJECT}/translation').get_data(as_text=True).count(
+            f'href="/project/{PROJECT}/stats"') == 1
         assert client.get('/project/none/stats').status_code == 404
         empty = client.get(f'/api/projects/{PROJECT}/stats').get_json()
         assert empty['exists'] is False and empty['records'] == 0

@@ -6,7 +6,11 @@ import os
 from flask import Blueprint, render_template, jsonify, current_app
 
 from src.core.project import ProjectManager
+from src.core.translator import available_backends
+from src.pdf import project as pdf_project
+from src.web.conversion_tasks import project_kind
 from src.web.tasks import TaskManager
+from src.web.views import shelf
 
 
 home_bp = Blueprint('home', __name__)
@@ -27,6 +31,11 @@ def get_all_projects() -> list[dict]:
 
         pm = ProjectManager(project_path)
         if not pm.exists():
+            if pdf_project.is_pdf_project(project_path):   # its EPUB is not generated yet
+                title, author = pdf_project.book_info(project_path)
+                kind = project_kind(name, project_path)
+                projects.append({'name': name, 'title': title, 'author': author, 'total': 0, 'translated': 0,
+                                 'reviewed': 0, 'percent': 0, 'status': kind['stage'], **kind})
             continue
 
         # A running task's project in memory (the file lags by the save window)
@@ -44,6 +53,7 @@ def get_all_projects() -> list[dict]:
             'reviewed': progress['reviewed'],
             'percent': progress['percent'],
             'status': _get_status(progress),
+            **project_kind(name, project_path),
         })
 
     return projects
@@ -65,9 +75,10 @@ def _get_status(progress: dict) -> str:
 
 @home_bp.route('/')
 def index():
-    """Show the home page with project listing."""
-    projects = get_all_projects()
-    return render_template('index.html', projects=projects)
+    """The shelf: every project with its next action."""
+    books = shelf(current_app.config['PROJECTS_DIR'])
+    return render_template('index.html', books=books,
+                           waiting=sum(1 for b in books if b['tone'] == 'alert'))
 
 
 @home_bp.route('/api/projects')
@@ -79,5 +90,6 @@ def api_projects():
 
 @home_bp.route('/new')
 def new_project():
-    """Show the new project upload page."""
-    return render_template('new_project.html')
+    """Show the page that makes a project of an uploaded book."""
+    return render_template('new_project.html', translation_backends=available_backends(),
+                           translation_default=pdf_project.default_translation())

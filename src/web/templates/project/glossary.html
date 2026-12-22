@@ -1,251 +1,165 @@
 {% extends "project/layout.html" %}
 
-{% block tab_content %}
+{% set categories = [('person', '人名'), ('place', '地名'), ('work', '作品名'), ('organization', '組織'),
+                     ('term', '術語'), ('expression', '慣用語'), ('other', '其他')] %}
+
+{% block content %}
 <div x-data="glossaryManager()">
-    <!-- Header with actions -->
-    <div class="page-header">
-        <h2>術語表</h2>
-        <div class="header-actions">
-            <button class="btn btn-secondary" @click="showExtractModal = true">
-                自動提取術語
-            </button>
-            <button class="btn btn-primary" @click="showAddForm = true">
-                新增術語
-            </button>
+    <div class="page-head">
+        <div>
+            <h2>術語表</h2>
+            <p class="muted">人名、地名和專有名詞的固定譯法，翻譯時會一起附上。</p>
+        </div>
+        <div class="button-row">
+            <button class="btn btn-outline" @click="showExtractModal = true">自動提取術語</button>
+            <button class="btn btn-primary" @click="showAddForm = true">新增術語</button>
         </div>
     </div>
 
-    <!-- Add term form -->
-    <template x-if="showAddForm">
-        <div class="card" style="margin-bottom: 1.5rem;">
-            <div class="card-header">
-                <h3>新增術語</h3>
-            </div>
-            <div class="card-body">
-                <div class="form-row">
-                    <div class="form-group">
-                        <label>英文術語</label>
-                        <input type="text" x-model="newTerm.term" placeholder="machine learning">
-                    </div>
-                    <div class="form-group">
-                        <label>中文翻譯</label>
-                        <input type="text" x-model="newTerm.translation" placeholder="機器學習">
-                    </div>
-                    <div class="form-group">
-                        <label>類別</label>
-                        <select x-model="newTerm.category">
-                            <option value="">-- 選擇類別 --</option>
-                            <option value="person">person (人名)</option>
-                            <option value="place">place (地名)</option>
-                            <option value="work">work (作品名)</option>
-                            <option value="organization">organization (組織)</option>
-                            <option value="term">term (術語)</option>
-                            <option value="expression">expression (慣用語)</option>
-                            <option value="other">other (其他)</option>
-                        </select>
-                    </div>
-                </div>
-                <div class="form-row" x-show="newTerm.category === 'person'">
-                    <div class="form-group">
-                        <label>性別（選填）</label>
-                        <input type="text" x-model="newTerm.gender" list="gender-options" placeholder="female">
-                    </div>
-                    <div class="form-group">
-                        <label>備註（選填，例如身分、稱呼方式）</label>
-                        <input type="text" x-model="newTerm.note" placeholder="主角的姊姊">
-                    </div>
-                </div>
-                <div class="form-actions">
-                    <button class="btn btn-secondary" @click="showAddForm = false; resetNewTerm()">取消</button>
-                    <button class="btn btn-primary" @click="addTerm()" :disabled="!newTerm.term || !newTerm.translation">
-                        新增
-                    </button>
-                </div>
-            </div>
-        </div>
-    </template>
+    <p class="notice" role="alert" x-show="error" x-cloak><b>沒有存好</b><span x-text="error"></span></p>
 
-    <datalist id="gender-options">
-        <option value="male">
-        <option value="female">
-    </datalist>
-
-    <!-- Extraction modal -->
     <template x-if="showExtractModal">
-        <div class="card" style="margin-bottom: 1.5rem;">
-            <div class="card-header">
-                <h3>自動提取術語</h3>
-            </div>
-            <div class="card-body">
-                <template x-if="extractStatus === 'idle'">
-                    <div>
-                        <p>從書籍內容自動提取技術術語。此功能會使用 Claude 分析前 50 個段落，提取專業術語並建議翻譯。</p>
-                        <div class="form-actions" style="margin-top: 1rem;">
-                            <button class="btn btn-secondary" @click="showExtractModal = false">取消</button>
-                            <button class="btn btn-primary" @click="startExtraction()">開始提取</button>
-                        </div>
+        <section class="panel" aria-live="polite">
+            <h3>自動提取術語</h3>
+            <template x-if="extractStatus === 'idle'">
+                <div>
+                    <p>用這個專案目前的模型讀過整本書，找出人名、地名和術語並建議譯法。已經在術語表裡的不會更動。</p>
+                    <div class="button-row">
+                        <button class="btn btn-primary" @click="startExtraction()">開始提取</button>
+                        <button class="btn btn-quiet" @click="showExtractModal = false">取消</button>
                     </div>
-                </template>
-                <template x-if="extractStatus === 'running'">
-                    <div class="upload-progress">
-                        <div class="spinner-large"></div>
-                        <p>正在提取術語，請稍候...</p>
-                    </div>
-                </template>
-                <template x-if="extractStatus === 'completed'">
-                    <div>
-                        <p class="text-green">提取完成！新增了 <strong x-text="extractResult"></strong> 個術語。</p>
-                        <div class="form-actions" style="margin-top: 1rem;">
-                            <button class="btn btn-primary" @click="showExtractModal = false; extractStatus = 'idle'; loadTerms()">確定</button>
-                        </div>
-                    </div>
-                </template>
-                <template x-if="extractStatus === 'error'">
-                    <div>
-                        <p class="text-error">提取失敗：<span x-text="extractError"></span></p>
-                        <div class="form-actions" style="margin-top: 1rem;">
-                            <button class="btn btn-secondary" @click="showExtractModal = false; extractStatus = 'idle'">關閉</button>
-                        </div>
-                    </div>
-                </template>
-            </div>
-        </div>
-    </template>
-
-    <!-- Batch actions bar -->
-    <template x-if="selectedTerms.length > 0">
-        <div class="batch-actions">
-            <span>已選取 <strong x-text="selectedTerms.length"></strong> 項</span>
-            <button class="btn btn-danger btn-small" @click="deleteSelected()">刪除選取</button>
-            <button class="btn btn-secondary btn-small" @click="selectedTerms = []">取消選取</button>
-        </div>
-    </template>
-
-    <!-- Terms table -->
-    <div class="card">
-        <div class="card-header">
-            <div style="display: flex; justify-content: space-between; align-items: center;">
-                <h3>術語列表 (<span x-text="terms.length"></span>)</h3>
-                <input type="text" class="search-input" placeholder="搜尋術語..."
-                       x-model="searchQuery" @input="filterTerms()">
-            </div>
-        </div>
-        <div class="card-body" style="padding: 0;">
-            <template x-if="filteredTerms.length === 0">
-                <div class="empty-state" style="padding: 2rem;">
-                    <p x-text="terms.length === 0 ? '尚無術語。點擊「新增術語」或「自動提取」來建立術語表。' : '找不到符合的術語。'"></p>
                 </div>
             </template>
-            <template x-if="filteredTerms.length > 0">
-                <table class="glossary-table">
-                    <thead>
-                        <tr>
-                            <th class="checkbox-cell">
-                                <input type="checkbox" :checked="allSelected" @change="toggleAll()">
-                            </th>
-                            <th>術語</th>
-                            <th>翻譯</th>
-                            <th>類別</th>
-                            <th>操作</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        <template x-for="term in filteredTerms" :key="term.term">
-                            <tr :class="{ 'row-selected': isSelected(term.term) }">
-                                <td class="checkbox-cell">
-                                    <input type="checkbox" :checked="isSelected(term.term)" @change="toggleTerm(term.term)">
-                                </td>
-                                <td>
-                                    <template x-if="editingTerm !== term.term">
-                                        <span x-text="term.term"></span>
-                                    </template>
-                                    <template x-if="editingTerm === term.term">
-                                        <span x-text="term.term" class="text-muted"></span>
-                                    </template>
-                                </td>
-                                <td>
-                                    <template x-if="editingTerm !== term.term">
-                                        <div>
-                                            <span x-text="term.translation"></span>
-                                            <div class="text-muted" x-show="term.gender || term.note"
-                                                 x-text="[term.gender && ('性別：' + term.gender), term.note && ('備註：' + term.note)].filter(Boolean).join('；')"></div>
-                                        </div>
-                                    </template>
-                                    <template x-if="editingTerm === term.term">
-                                        <div>
-                                            <input type="text" x-model="editData.translation" class="inline-input">
-                                            <template x-if="editData.category === 'person'">
-                                                <div>
-                                                    <input type="text" x-model="editData.gender" class="inline-input" list="gender-options" placeholder="性別">
-                                                    <input type="text" x-model="editData.note" class="inline-input" placeholder="備註">
-                                                </div>
-                                            </template>
-                                        </div>
-                                    </template>
-                                </td>
-                                <td>
-                                    <template x-if="editingTerm !== term.term">
-                                        <span class="category-badge" x-text="term.category || '-'" :class="'cat-' + (term.category || 'other')"></span>
-                                    </template>
-                                    <template x-if="editingTerm === term.term">
-                                        <select x-model="editData.category" class="inline-input">
-                                            <option value="">--</option>
-                                            <option value="person">person (人名)</option>
-                                            <option value="place">place (地名)</option>
-                                            <option value="work">work (作品名)</option>
-                                            <option value="organization">organization (組織)</option>
-                                            <option value="term">term (術語)</option>
-                                            <option value="expression">expression (慣用語)</option>
-                                            <option value="other">other (其他)</option>
-                                        </select>
-                                    </template>
-                                </td>
-                                <td class="actions-cell">
-                                    <template x-if="editingTerm !== term.term">
-                                        <div class="table-actions">
-                                            <button class="btn-icon" @click="startEdit(term)" title="編輯">
-                                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                                    <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>
-                                                    <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path>
-                                                </svg>
-                                            </button>
-                                            <button class="btn-icon btn-icon-danger" @click="deleteTerm(term.term)" title="刪除">
-                                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                                    <polyline points="3 6 5 6 21 6"></polyline>
-                                                    <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-                                                </svg>
-                                            </button>
-                                        </div>
-                                    </template>
-                                    <template x-if="editingTerm === term.term">
-                                        <div class="table-actions">
-                                            <button class="btn-icon" @click="saveEdit(term.term)" title="儲存">
-                                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#27ae60" stroke-width="2">
-                                                    <polyline points="20 6 9 17 4 12"></polyline>
-                                                </svg>
-                                            </button>
-                                            <button class="btn-icon" @click="cancelEdit()" title="取消">
-                                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                                    <line x1="18" y1="6" x2="6" y2="18"></line>
-                                                    <line x1="6" y1="6" x2="18" y2="18"></line>
-                                                </svg>
-                                            </button>
-                                        </div>
-                                    </template>
-                                </td>
-                            </tr>
-                        </template>
-                    </tbody>
-                </table>
+            <template x-if="extractStatus === 'running'">
+                <p>正在提取術語，可以先離開這一頁，完成後回來看。</p>
             </template>
-        </div>
-    </div>
-</div>
+            <template x-if="extractStatus === 'completed'">
+                <div>
+                    <p>提取完成，新增了 <strong x-text="extractResult"></strong> 個術語。</p>
+                    <button class="btn btn-primary" @click="showExtractModal = false; extractStatus = 'idle'; loadTerms()">確定</button>
+                </div>
+            </template>
+            <template x-if="extractStatus === 'error'">
+                <div>
+                    <p class="needs-you">提取失敗：<span x-text="extractError"></span></p>
+                    <button class="btn btn-outline" @click="showExtractModal = false; extractStatus = 'idle'; loadTerms()">關閉</button>
+                </div>
+            </template>
+        </section>
+    </template>
 
+    <template x-if="showAddForm">
+        <form class="panel" @submit.prevent="addTerm()">
+            <h3>新增術語</h3>
+            <div class="field-row">
+                <div class="field"><label for="new-term">英文</label>
+                    <input id="new-term" type="text" x-model="newTerm.term" placeholder="harbour office"></div>
+                <div class="field"><label for="new-translation">中文</label>
+                    <input id="new-translation" type="text" x-model="newTerm.translation" placeholder="港務局"></div>
+                <div class="field"><label for="new-category">類別</label>
+                    <select id="new-category" x-model="newTerm.category">
+                        <option value="">不分類</option>
+                        {% for value, label in categories %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
+                    </select></div>
+            </div>
+            <div class="field-row" x-show="newTerm.category === 'person'">
+                <div class="field"><label for="new-gender">性別（選填）</label>
+                    <input id="new-gender" type="text" x-model="newTerm.gender" list="gender-options" placeholder="female"></div>
+                <div class="field"><label for="new-note">備註（選填，例如身分、稱呼方式）</label>
+                    <input id="new-note" type="text" x-model="newTerm.note" placeholder="主角的姊姊"></div>
+            </div>
+            <div class="button-row">
+                <button type="submit" class="btn btn-primary" :disabled="!newTerm.term || !newTerm.translation">新增</button>
+                <button type="button" class="btn btn-quiet" @click="showAddForm = false; resetNewTerm()">取消</button>
+            </div>
+        </form>
+    </template>
+
+    <datalist id="gender-options"><option value="male"><option value="female"></datalist>
+
+    <div class="section-head">
+        <span class="muted" x-text="searchQuery ? filteredTerms.length + ' / ' + terms.length + ' 個' : terms.length + ' 個術語'"></span>
+        <input type="search" class="term-search" placeholder="找術語或譯文" aria-label="找術語或譯文"
+               x-model="searchQuery" @input="filterTerms()">
+    </div>
+    <div class="batch" x-show="selectedTerms.length > 0" x-cloak>
+        <span>已選取 <strong x-text="selectedTerms.length"></strong> 個</span>
+        <button class="btn btn-quiet btn-danger" @click="deleteSelected()">刪除選取</button>
+        <button class="btn btn-quiet" @click="selectedTerms = []">取消選取</button>
+    </div>
+
+    <p class="empty" x-show="filteredTerms.length === 0" x-cloak
+       x-text="terms.length === 0 ? '還沒有術語。可以自動提取，或自己新增。' : '找不到符合的術語。'"></p>
+    <table class="glossary" x-show="filteredTerms.length > 0" x-cloak>
+        <thead>
+            <tr>
+                <th class="cell-check"><label class="tap"><input type="checkbox" aria-label="全選" :checked="allSelected" @change="toggleAll()"></label></th>
+                <th>英文</th><th>中文</th><th>類別</th><th><span class="sr-only">操作</span></th>
+            </tr>
+        </thead>
+        <tbody>
+            <template x-for="term in filteredTerms" :key="term.term">
+                <tr :class="{ 'is-selected': isSelected(term.term) }">
+                    <td class="cell-check"><label class="tap"><input type="checkbox" :aria-label="'選取 ' + term.term" :checked="isSelected(term.term)" @change="toggleTerm(term.term)"></label></td>
+                    <td class="book-text cell-term" lang="en" x-text="term.term"></td>
+                    <td class="cell-translation">
+                        <template x-if="editingTerm !== term.term">
+                            <div>
+                                <span class="term-translation" x-text="term.translation"></span>
+                                <div class="muted" x-show="term.gender || term.note"
+                                     x-text="[term.gender && ('性別：' + term.gender), term.note && ('備註：' + term.note)].filter(Boolean).join('；')"></div>
+                            </div>
+                        </template>
+                        <template x-if="editingTerm === term.term">
+                            <div class="cell-edit">
+                                <input type="text" x-model="editData.translation" aria-label="中文" @keydown.enter="saveEdit(term.term)">
+                                <template x-if="editData.category === 'person'">
+                                    <div class="cell-edit">
+                                        <input type="text" x-model="editData.gender" list="gender-options" placeholder="性別" aria-label="性別">
+                                        <input type="text" x-model="editData.note" placeholder="備註" aria-label="備註">
+                                    </div>
+                                </template>
+                            </div>
+                        </template>
+                    </td>
+                    <td class="cell-category">
+                        <template x-if="editingTerm !== term.term">
+                            <span class="muted" x-text="categories[term.category] || term.category || ''"></span>
+                        </template>
+                        <template x-if="editingTerm === term.term">
+                            <select x-model="editData.category" aria-label="類別">
+                                <option value="">不分類</option>
+                                {% for value, label in categories %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
+                            </select>
+                        </template>
+                    </td>
+                    <td class="cell-actions">
+                        <template x-if="editingTerm !== term.term">
+                            <div>
+                                <button class="btn btn-quiet" @click="startEdit(term)" :aria-label="'編輯 ' + term.term">編輯</button>
+                                <button class="btn btn-quiet btn-danger" @click="deleteTerm(term.term)" :aria-label="'刪除 ' + term.term">刪除</button>
+                            </div>
+                        </template>
+                        <template x-if="editingTerm === term.term">
+                            <div>
+                                <button class="btn btn-outline" @click="saveEdit(term.term)">儲存</button>
+                                <button class="btn btn-quiet" @click="cancelEdit()">取消</button>
+                            </div>
+                        </template>
+                    </td>
+                </tr>
+            </template>
+        </tbody>
+    </table>
+</div>
+{% endblock %}
+
+{% block scripts %}
 <script>
 function glossaryManager() {
     const projectName = '{{ project_name }}';
     return {
+        categories: {{ dict(categories)|tojson }},
         terms: [],
         filteredTerms: [],
         searchQuery: '',
@@ -258,6 +172,7 @@ function glossaryManager() {
         extractStatus: 'idle',
         extractResult: 0,
         extractError: '',
+        error: '',  // a change the server refused
 
         async init() {
             await this.loadTerms();
@@ -300,6 +215,11 @@ function glossaryManager() {
             }
         },
 
+        async showError(res) {
+            this.error = res.ok ? ''
+                : (await res.json().catch(() => ({}))).error || `HTTP ${res.status}`;
+        },
+
         async addTerm() {
             // the person fields only when shown and filled in: an existing entry
             // keeps its own (clearing them is done in the edit row)
@@ -317,6 +237,7 @@ function glossaryManager() {
                 this.resetNewTerm();
                 await this.loadTerms();
             }
+            await this.showError(res);
         },
 
         resetNewTerm() {
@@ -344,6 +265,7 @@ function glossaryManager() {
                 this.editingTerm = null;
                 await this.loadTerms();
             }
+            await this.showError(res);
         },
 
         get allSelected() {
@@ -388,6 +310,7 @@ function glossaryManager() {
                 this.selectedTerms = [];
                 await this.loadTerms();
             }
+            await this.showError(res);
         },
 
         async deleteTerm(term) {
@@ -399,6 +322,7 @@ function glossaryManager() {
                 this.selectedTerms = this.selectedTerms.filter(t => t !== term);
                 await this.loadTerms();
             }
+            await this.showError(res);
         },
 
         async startExtraction() {

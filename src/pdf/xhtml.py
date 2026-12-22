@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import html.entities
 import re
+from collections.abc import Callable
 
 from lxml import etree
 
@@ -22,6 +23,8 @@ OL_VALUES = {'start': re.compile(r'[1-9]\d{0,5}'), 'type': re.compile(r'[1aAiI]'
 # The class values allowed per tag
 CLASSES = {'h1': {'smallcaps'}, 'h2': {'smallcaps'}, 'h3': {'smallcaps'}, 'h4': {'smallcaps'},
            'aside': {'footnote'}, 'p': {'cont', 'open'}, 'sup': {'noteref'}}
+# The links kept: http(s) and mailto only
+LINK = re.compile(r'(https?://[^\s/?#]+[^\s]*|mailto:[^\s@]+@[^\s@]+)', re.I)
 FIGURE_ID = re.compile(r'fig-\d{4}-\d+')
 
 PARSER = etree.XMLParser(resolve_entities=False, no_network=True, recover=False)
@@ -126,3 +129,62 @@ def text_of(xhtml: str) -> str:
         if isinstance(el.tag, str):
             walk(el)
     return re.sub(r'\n+', '\n', ''.join(out)).strip('\n')
+
+
+def preview_html(xhtml: str, figure_url: Callable[[str], str | None]) -> str:
+    """A page's XHTML as HTML to show inside a web page. It is model output,
+    so it is built anew from the allowed tags, attributes and class values:
+    any other element is replaced by its content as text, a link keeps only
+    an http(s)/mailto address, an image only a figure `figure_url` knows.
+    What does not parse is shown as text."""
+    out = etree.Element('div')
+    try:
+        root = parse_fragment(xhtml)
+    except etree.XMLSyntaxError:
+        etree.SubElement(out, 'pre').text = xhtml
+        return _inner_html(out)
+
+    def add_text(parent, text):
+        if not text:
+            return
+        if len(parent):
+            parent[-1].tail = (parent[-1].tail or '') + text
+        else:
+            parent.text = (parent.text or '') + text
+
+    def copy(source, target):
+        add_text(target, source.text)
+        for el in source:
+            if el.tag in TAGS:   # not a comment, an instruction or a foreign element
+                child = etree.SubElement(target, el.tag)
+                for name, value in el.attrib.items():
+                    value = _preview_attribute(el.tag, name, value, figure_url)
+                    if value is not None:
+                        child.set(name, value)
+                if child.get('href'):
+                    child.set('target', '_blank')
+                    child.set('rel', 'noopener noreferrer')
+                copy(el, child)
+            elif isinstance(el.tag, str):
+                copy(el, target)
+            add_text(target, el.tail)
+
+    copy(root, out)
+    return _inner_html(out)
+
+
+def _preview_attribute(tag: str, name: str, value: str, figure_url) -> str | None:
+    """The value of an attribute in the preview; None: left out."""
+    if name == 'class':
+        return ' '.join(c for c in value.split() if c in CLASSES.get(tag, ())) or None
+    if name not in ATTRIBUTES.get(tag, ()):
+        return None
+    if name == 'src':
+        return figure_url(value)
+    if name == 'href':
+        return value if LINK.fullmatch(value) else None
+    return value
+
+
+def _inner_html(div) -> str:
+    return etree.tostring(div, encoding='unicode', method='html')[len('<div>'):-len('</div>')]

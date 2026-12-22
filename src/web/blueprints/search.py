@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import os
-from flask import Blueprint, render_template, request, jsonify, current_app
+from flask import Blueprint, request, jsonify, current_app
 
 from src.core.project import ProjectManager, SegmentStatus
+from src.web import views
 from src.web.tasks import TaskManager
 
 
@@ -25,14 +26,7 @@ def get_pm(project_name: str) -> ProjectManager:
 @search_bp.route('/project/<project_name>/search')
 def search_page(project_name: str):
     """Render the search & retranslate page."""
-    pm = get_pm(project_name)
-    progress = pm.get_progress()
-    return render_template('project/search.html',
-                           project_name=project_name,
-                           title=pm.data.title,
-                           author=pm.data.author,
-                           progress=progress,
-                           active_tab='search')
+    return views.project_page('project/search.html', project_name, get_pm(project_name), 'search')
 
 
 @search_bp.route('/api/projects/<project_name>/search-segments', methods=['POST'])

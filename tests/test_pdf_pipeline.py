@@ -190,3 +190,29 @@ def test_real_docling_reads_the_test_pdf(book, monkeypatch):
     assert [f['page'] for f in extract_mod.figures_from_docling(docling)] == [5]
     assert 'Chapter One' in docling_page_text(docling, 2)
     assert 'scanned page' in docling_page_text(docling, 4)   # OCR of the image-only page
+
+
+@pytest.mark.parametrize('when', ['before', 'waiting'])
+def test_cancelled_before_docling_starts(book, tmp_path, monkeypatch, when):
+    """Also when the run waited for another book's Docling run."""
+    import threading
+    from src.llm import CancelledError
+    from src.pdf import extract
+    started, steps = [], []
+    monkeypatch.setattr(extract, 'run_docling', lambda pdf: started.append(pdf) or pf.stub_docling())
+    cancel = threading.Event()
+
+    class Lock:   # the pause comes while the run waits here
+        def __enter__(self):
+            cancel.set()
+
+        def __exit__(self, *exc):
+            pass
+    if when == 'waiting':
+        monkeypatch.setattr(extract, 'DOCLING_LOCK', Lock())
+    else:
+        cancel.set()
+    with pytest.raises(CancelledError):
+        pipeline.run(book, str(tmp_path / 'work'), backend=FakeBackend(), cancel=cancel,
+                     observe=lambda event, data: steps.append(data.get('step')))
+    assert started == [] and ('extract' in steps) is (when == 'waiting')

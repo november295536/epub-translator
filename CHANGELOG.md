@@ -4,6 +4,62 @@ Newest first. Each pull request that changes `src/`, `translate.py` or
 `requirements*.txt` raises `src.__version__` and adds its entry here (see
 "Releases" in CLAUDE.md).
 
+## 2.4.0
+
+- The web interface is redesigned (new look, usable from 400 px width). The home
+  page is a shelf with each book's progress and next action and a drop zone for
+  EPUB and PDF files; a project's steps are a rail in its header, seven for a PDF
+  project (convert, check pages, generate EPUB, then glossary, translate, review,
+  export) and the last four for an EPUB. The overview page is removed: a project
+  opens on the page of its current step.
+- Pages for the PDF conversion: options for a new PDF (stop for the review, or
+  translate to the end; models, page range, contents pages), the conversion with
+  live progress and pause, the pages that wait with the reasons, a page beside its
+  scan (edit, redo with a note, approve), the structure as an editable list, and
+  generating the EPUB with or without starting the translation. Read-only once
+  the translation started.
+- The review saves edits by itself and has one button to approve; a text the
+  server refuses stays in the editor with the reason. It opens the first chapter
+  with issues, else the first not fully approved. Previews of book markup are
+  shown in a sandboxed frame without scripts. A successful retranslation of one
+  segment counts as an edit: an older result of a running task is dropped.
+- A redo that was interrupted (pause, login, Ctrl-C) is taken up with its note by
+  the next conversion run, web and CLI, unless the page was edited or approved in
+  between (`redo` in `conversion/state.json`); with its last page settled that way
+  the project is back at the review. A redo never starts the
+  translation by itself. A failed redo is also shown on an edited or approved
+  page. While nothing runs, the rebuild and check models can be changed on the
+  conversion page.
+- A page or contents range past the end of the PDF is refused before a project is
+  created or its settings change. The structure editor is read-only while a
+  conversion runs.
+- `translate.py review`: exported books can be downloaded when it is started with
+  the default (relative) projects directory.
+- The translation page shows the progress of every chapter and opens its event
+  stream again after a lost connection (an exception prevented that before).
+- The PDF conversion in the web, server side (pull request 3 of 3 of
+  `plan/05-pdf2epub.md`): `POST /api/upload`, `/api/epub/metadata` and
+  `/api/projects` take a PDF (never replacing a project of the same name) and
+  start its conversion as a background task, one per project
+  (`src/web/conversion_tasks.py`); new blueprint
+  `/api/projects/<name>/conversion`: state, SSE stream, start / pause, models,
+  pages (image, figures, sanitised preview, edit, approve, redo with a note),
+  structure, generate (optionally starting the translation) and the EPUB.
+  `after: "translate"` (stored in `conversion/state.json`) generates and
+  translates by itself when the conversion completes, unless a page failed.
+- The first generate of a PDF project (web and CLI) sets the translation
+  backend to `copilot-sdk` with its default model, which the conversion needs
+  anyway, instead of `claude-cli`; later ones keep the project's own settings.
+  `translation` ({backend, model, effort}) in the create, start and generate
+  requests chooses others (the rules of `model set`).
+- The project list and `GET /api/projects/<name>` include PDF projects without
+  an EPUB and say `kind`, `stage`, `locked` and `conversion`; a project whose
+  conversion runs cannot be deleted.
+- `pipeline.run` / `project.convert` take a `cancel` event and an `observe`
+  callback; a cancelled run (also one cut off by the process exiting) ends
+  with `CancelledError` and never assembles a book with pages missing.
+  PyMuPDF work and Docling runs are serialized within a process.
+
 ## 2.3.0
 
 - PDF book as a translation project (`src/pdf/project.py`, pull request 2 of 3

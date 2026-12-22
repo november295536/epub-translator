@@ -1,0 +1,39 @@
+{# The step rail and its small form on the shelf. Both take the groups of
+   src/web/views.py: [{label, steps: [{name, label, status, detail, href}]}].
+   status: done | now | alert | todo; href none: not a link, `detail` says
+   why; pages change the class and the detail of [data-step] when their work
+   does. `current`: the name of the step whose page this is. #}
+
+{% set status_labels = {'done': '已完成', 'now': '進行中', 'alert': '需要你處理', 'todo': '還沒開始'} %}
+
+{% macro step_rail(groups, current=none) %}
+<nav class="rail" aria-label="翻譯流程">
+    {% for group in groups %}
+    <div class="rail-group" style="--steps: {{ group.steps | length }}">
+        <div class="rail-label">{{ group.label }}</div>
+        <ol class="rail-steps">
+        {% for step in group.steps %}
+            <li>
+            {% if step.href %}
+                <a class="step is-{{ step.status }}" data-step="{{ step.name }}" href="{{ step.href }}"{% if step.name == current %} aria-current="step"{% endif %}>
+            {% else %}
+                <div class="step is-{{ step.status }} is-closed" data-step="{{ step.name }}"{% if step.name == current %} aria-current="step"{% endif %}>
+            {% endif %}
+                    <span class="step-mark" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M2.5 7.5l3 3 6-7"></path></svg></span>
+                    <span class="step-text"><b>{{ step.label }}</b><span class="sr-only">（{{ status_labels[step.status] }}）</span><span class="step-detail">{{ step.detail }}</span></span>
+            {% if step.href %}</a>{% else %}</div>{% endif %}
+            </li>
+        {% endfor %}
+        </ol>
+    </div>
+    {% endfor %}
+</nav>
+{% endmacro %}
+
+{% macro step_bars(groups) %}
+<div class="bars" aria-hidden="true">
+    {% for group in groups %}
+    <div class="bars-group" style="--steps: {{ group.steps | length }}">{% for step in group.steps %}<span class="bar is-{{ step.status }}"></span>{% endfor %}</div>
+    {% endfor %}
+</div>
+{% endmacro %}
