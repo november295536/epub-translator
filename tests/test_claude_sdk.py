@@ -148,7 +148,9 @@ def test_reply_and_usage(stream):
     stream.messages = [limit('allowed_warning'), said('一', thinking='hidden'), said('二'), result()]
     response = call()
     assert (response.text, response.stop_reason, response.model) == ('一二', 'complete', 'haiku')
-    assert response.usage == Usage(125, 7)
+    assert response.usage == Usage(125, 7, cache_read=100, cache_write=20)
+    stream.messages = [said('x'), result(usage={'input_tokens': 5, 'output_tokens': 7})]
+    assert call().usage == Usage(5, 7)  # no cache report is not 0
     stream.messages = [said('x'), result(usage=None)]
     assert call().usage is None
 

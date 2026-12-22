@@ -38,7 +38,7 @@ def parse_since(text: str) -> str:
 _TEXT_FIELDS = frozenset({'ts', 'run', 'source', 'event', 'mode', 'backend', 'model', 'effort',
                           'kind', 'segment', 'outcome', 'error', 'result', 'reason', 'state'})
 _NUMBER_FIELDS = frozenset({'v', 'workers', 'segments', 'timeout', 'attempt', 'seconds',
-                            'tokens_in', 'tokens_out', 'chars_in', 'chars_out', 'calls',
+                            'tokens_in', 'tokens_out', 'cache_read', 'cache_write', 'chars_in', 'chars_out', 'calls',
                             'translated', 'failed', 'dropped', 'completed', 'resume_in',
                             'terms', 'added'})
 # Counts of a call's images: integers (images at least 1 when present)
@@ -159,7 +159,9 @@ def summarize(records: list[dict], skipped: int = 0, since: str | None = None,
     and backend/model/effort: model calls, their outcomes, issue codes of
     rejected replies, duration median and p90 (nearest rank, over the calls
     that returned a reply: `seconds_calls`), timeouts, tokens in/out (the calls
-    that report them); the segments that ended there (the model of their
+    that report them) and, over the calls that report the prompt cache
+    (`calls_with_cache`; records before 2.7.0 have none), the parts of their
+    input: `cache_read`, `cache_write`, `uncached`; the segments that ended there (the model of their
     last call): translated with one call, translated with more (retries,
     transient retries, a split; `split` counts those split), failed. Per run: source, start, end, duration, segments
     translated/failed/dropped, pauses, calls, end state; a run whose run_start
@@ -176,6 +178,7 @@ def summarize(records: list[dict], skipped: int = 0, since: str | None = None,
             'effort': None if key[3] == '-' else key[3],
             'calls': 0, 'outcomes': Counter(), 'issues': Counter(), 'seconds': [],
             'tokens_in': 0, 'tokens_out': 0, 'calls_with_tokens': 0, 'timeouts': 0,
+            'cache_read': None, 'cache_write': None, 'uncached': None, 'calls_with_cache': 0,
             'segments': 0, 'first_attempt': 0, 'more_calls': 0, 'split': 0, 'failed': 0,
         })
 
@@ -224,6 +227,13 @@ def summarize(records: list[dict], skipped: int = 0, since: str | None = None,
                 g['calls_with_tokens'] += 1
                 g['tokens_in'] += tokens_in or 0
                 g['tokens_out'] += tokens_out or 0
+            cache = {k: _number(r.get(k)) for k in ('cache_read', 'cache_write')}
+            if tokens_in is not None and any(v is not None for v in cache.values()):
+                g['calls_with_cache'] += 1
+                cache['uncached'] = max(0, tokens_in - sum(v or 0 for v in cache.values()))
+                for field, value in cache.items():
+                    if value is not None:  # a part no call reported stays None
+                        g[field] = (g[field] or 0) + value
             if r.get('segment') is not None:
                 last_call[(r['run'], r['segment'])] = key
         elif event == 'segment':
@@ -331,6 +341,14 @@ def _codes(counts: dict) -> str:
     return '、'.join(f'{code} {n}' for code, n in counts.items()) or '無'
 
 
+def _cache(g: dict) -> str:
+    """How the input of a group's calls divides by the prompt cache."""
+    if not g['calls_with_cache']:
+        return '沒有紀錄'
+    read, write = ('未回報' if g[k] is None else g[k] for k in ('cache_read', 'cache_write'))
+    return f'讀到 {read}，寫入 {write}，一般 {g["uncached"]}（{g["calls_with_cache"]} 次呼叫有回報）'
+
+
 # A run whose run_start is not in the selection (it began before --since)
 START_UNKNOWN = '（開始不在所選紀錄中）'
 
@@ -377,6 +395,7 @@ def text_report(stats: dict) -> list[str]:
         else:
             lines.append(f'    tokens：輸入 {g["tokens_in"]}，輸出 {g["tokens_out"]}'
                          f'（{g["calls_with_tokens"]} 次呼叫有回報）')
+            lines.append(f'    輸入的快取：{_cache(g)}')
     lines.append('')
     lines.append('問題代碼（依次數）：')
     lines.append(f'  回覆被退回：{_codes(stats["rejected_issues"])}')

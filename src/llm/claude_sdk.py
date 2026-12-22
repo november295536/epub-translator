@@ -241,7 +241,8 @@ def _usage(result) -> Optional[Usage]:
         return None
     return Usage(sum(usage.get(key) or 0 for key in (
         'input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens')),
-        usage.get('output_tokens') or 0)
+        usage.get('output_tokens') or 0,
+        usage.get('cache_read_input_tokens'), usage.get('cache_creation_input_tokens'))
 
 
 async def _call(request: LLMRequest, content: list, stop: asyncio.Event,

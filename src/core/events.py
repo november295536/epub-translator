@@ -193,6 +193,9 @@ class RunEvents:
             model=model, effort=effort, timeout=timeout, seconds=round(seconds, 3),
             tokens_in=None if usage is None else usage.input_tokens,
             tokens_out=None if usage is None else usage.output_tokens,
+            # Parts of tokens_in; left out when the provider did not report them
+            cache_read=None if usage is None else usage.cache_read,
+            cache_write=None if usage is None else usage.cache_write,
             outcome=outcome, issues=issues or None, warnings=warnings or None,
             error=None if error is None else type(error).__name__,
             chars_in=chars_in, chars_out=chars_out,

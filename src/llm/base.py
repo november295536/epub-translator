@@ -26,8 +26,12 @@ class Message:
 
 @dataclass
 class Usage:
-    input_tokens: int
+    input_tokens: int                 # all of it, the cache tokens included
     output_tokens: int
+    # The parts of the input read from and written to the provider's prompt
+    # cache; None when the provider did not report it (0 is a report)
+    cache_read: Optional[int] = None
+    cache_write: Optional[int] = None
 
 
 @dataclass

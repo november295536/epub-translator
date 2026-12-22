@@ -4,6 +4,15 @@ Newest first. Each pull request that changes `src/`, `translate.py` or
 `requirements*.txt` raises `src.__version__` and adds its entry here (see
 "Releases" in CLAUDE.md).
 
+## 2.7.0
+
+- The event record of a call has `cache_read` and `cache_write`: the parts of
+  its input tokens read from and written to the provider's prompt cache (both
+  providers report them; left out when one does not). `tokens_in` stays the
+  whole input. `translate.py stats` and the statistics page show the input
+  divided into read, written and uncached; records from before have no such
+  numbers and read as 沒有紀錄, not 0. PDF conversion calls are recorded too.
+
 ## 2.6.0
 
 - The `claude` provider runs on the Claude Agent SDK (`claude-agent-sdk`, pinned;
