@@ -2,7 +2,7 @@
 """PDF input spike: does a model pass repair what Docling gets wrong, and
 how much does the page image add?
 
-Makes REAL model calls through copilot-sdk (they count against the Copilot
+Makes REAL model calls through the Copilot SDK (they count against the Copilot
 quota); run it only on purpose. Needs the image-capable SDK backend (the
 `images` field of `LLMRequest`, PR #20: put a checkout that has it first on
 PYTHONPATH), PyMuPDF and poppler (`pdftoppm`, `pdftotext`). It imports

@@ -4,6 +4,34 @@ Newest first. Each pull request that changes `src/`, `translate.py` or
 `requirements*.txt` raises `src.__version__` and adds its entry here (see
 "Releases" in CLAUDE.md).
 
+## 2.5.0
+
+- Two layers: a provider (`copilot`, `claude`) and a model of it. The same model
+  from two providers is two choices; everywhere a model is chosen in the web
+  (translation page, new book, generating the EPUB, conversion settings) there are
+  three selects: provider, model, effort. Statistics, the conversion settings and
+  the list of translated segments name the provider.
+- New projects, EPUB and PDF, start with `copilot` and `gpt-6.2-sol`, stored in the
+  project; the page for a new EPUB offers the choice too. A project that names no
+  provider was made with Claude and stays so.
+- The names `claude-cli`, `copilot-cli` and `copilot-sdk` stored in projects,
+  conversions and event records are read as today's; the CLI accepts them. The
+  option is now `--provider` (`-b` and `--backend` still work). A project saved by
+  this version cannot be opened by an older one.
+- The rebuild and the check of a PDF page each have their own provider
+  (`--rebuild-provider`, `--check-provider` on `pdf2epub` and `pdf convert`, which
+  also takes the model and effort flags now). A provider must take images: `claude`
+  does not yet, and is listed disabled. Pages already converted stay current.
+- Removed: the `copilot-cli` backend with its plugin (the Copilot SDK remains;
+  sessions the old backend stored under `~/.copilot` are not touched), and
+  `GET /api/projects/<name>/conversion/models`. `GET …/model` and
+  `GET /api/conversion/models` answer `providers` instead of `available`,
+  `backends` and `models`.
+- Copilot models: added Claude Opus 5.6, Claude Sonnet 5.6, GPT-6.3 Astra and
+  Gemini 4 Neon; removed Gemini 4 Argon, Gemini 3.8 Flash and Grok 4.6, which are
+  no longer offered (a project that stores one is shown as not available). New
+  conversions rebuild with Claude Opus 5.6; existing ones keep their models.
+
 ## 2.4.0
 
 - The web interface is redesigned (new look, usable from 400 px width). The home

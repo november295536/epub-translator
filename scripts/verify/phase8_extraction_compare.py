@@ -109,7 +109,7 @@ class CountingBackend:
         self.inner = inner
         self.calls = 0
         self.lock = threading.Lock()
-        for attr in ('name', 'capabilities', 'default_model', 'auth_hint'):
+        for attr in ('name', 'capabilities', 'default_model'):
             setattr(self, attr, getattr(inner, attr))
 
     def list_models(self):

@@ -1,5 +1,5 @@
 // The review page: edits save themselves, 通過 approves the text on screen,
-// 重新翻譯 replaces it. The page defines projectName, issueKinds and authHint.
+// 重新翻譯 replaces it. The page defines projectName and issueKinds.
 //
 // Each segment has an editor. What it sends to the server goes through its
 // queue, one request at a time and in order, so a save in flight is finished
@@ -254,7 +254,7 @@ async function retranslateSegment(segId) {
                 const preview = segmentPart(editor, '.translation iframe');
                 if (preview.offsetParent) showPreview(preview, editor.textarea.value);  // open: not the old text
             } else {
-                const why = answer.data.auth_error ? answer.data.error || authHint : reason(answer);
+                const why = answer.data.auth_error ? answer.data.error : reason(answer);
                 showState(editor, `重新翻譯沒有成功，譯文沒有變：${why}`, true);
                 if (isUnsaved(editor)) saveLater(editor, RETRY_DELAY);
             }

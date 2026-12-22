@@ -10,7 +10,7 @@ import time
 from dataclasses import dataclass, field
 
 from src.core.project import sha256_file
-from src.llm import CancelledError
+from src.llm import CancelledError, backend_for
 from src.pdf import extract as extract_step
 from src.pdf import structure as structure_step
 from src.pdf.assemble import assemble
@@ -20,7 +20,7 @@ from src.pdf.pages import page_input, inputs_digest, needs_work, page_records, r
 from src.pdf.probe import MUPDF_LOCK, PROBE_VERSION, open_pdf, probe, serialized
 from src.pdf.readings import docling_page_text
 from src.pdf.report import write_report
-from src.pdf.settings import BACKEND, merge
+from src.pdf.settings import merge
 from src.pdf.workdir import WorkDir
 
 STEPS = ('probe', 'extract', 'structure', 'pages', 'generate')
@@ -30,10 +30,9 @@ class ConversionError(Exception):
     """The run cannot go on; the message is for the user."""
 
 
-def make_backend():
-    """The backend of every conversion call (tests replace this)."""
-    from src.llm.copilot_sdk import CopilotSDK
-    return CopilotSDK()
+def make_backend(provider: str):
+    """The backend of a role's provider (tests replace this)."""
+    return backend_for(provider)
 
 
 @dataclass
@@ -61,7 +60,8 @@ def run(pdf_path: str, work_dir: str | WorkDir, *, out: str | None = None, from_
         redo: set[int] | frozenset = frozenset(), overrides: dict | None = None,
         progress=lambda _msg: None, backend=None, notes: dict[int, str] | None = None,
         cancel: threading.Event | None = None, observe=lambda _event, _data: None) -> Result:
-    """Run the conversion. `notes`: a person's note per page, given to the
+    """Run the conversion. `backend`: answers every call (None: the backend
+    of each role's provider). `notes`: a person's note per page, given to the
     rebuild of that page when it is converted (not part of its inputs
     digest). `cancel`: set by another thread to stop the run (the web's
     pause): calls in flight end, pages done are kept, CancelledError; the
@@ -93,11 +93,12 @@ def run(pdf_path: str, work_dir: str | WorkDir, *, out: str | None = None, from_
     events = PdfEvents(work.events)
     started = time.monotonic()
     events.emit('run_start', mode='pdf2epub', segments=doc.page_count, workers=settings['workers'],
-                backend=BACKEND, model=settings['rebuild_model'], effort=settings['rebuild_effort'],
+                backend=settings['rebuild_provider'], model=settings['rebuild_model'],
+                effort=settings['rebuild_effort'], check_backend=settings['check_provider'],
                 check_model=settings['check_model'], check_effort=settings['check_effort'],
                 timeout=settings['timeout'])
     cancel = cancel or threading.Event()
-    caller = Caller(backend or make_backend(), events, settings['timeout'], cancel, notify=progress,
+    caller = Caller(lambda name: backend or make_backend(name), events, settings['timeout'], cancel, notify=progress,
                     observe=observe)
     result = Result()
     state, error = 'failed', None

@@ -8575,3 +8575,50 @@ translation `copilot-sdk` / `claude-sonnet-5.5`). Samples cut from the two test 
   as before.
 - A pause while another book's layout is analysed takes effect when that analysis ends.
 - The last second of typing can be lost when the tab is closed while a save is in flight.
+
+## Copilot model refresh (2.5.0)
+
+2026-12-22, Copilot CLI 1.0.128, REAL calls through the SDK. Single runs: an indication, not
+a benchmark.
+
+| model | multiplier | efforts accepted | generated PNG (low and high) |
+|---|---|---|---|
+| `claude-opus-5.6` | 15x | low, medium, high, xhigh, max | read without an error |
+| `claude-sonnet-5.6` | 1x | low, medium, high, xhigh, max | read without an error |
+| `gpt-6.3-astra` | 1x | low, medium, high, xhigh, max | read without an error |
+| `gemini-4-neon` | 1x | low, medium, high, xhigh (`max` refused) | read without an error |
+
+- `none` is refused by all four when the session is created.
+- `gemini-4-argon`, `gemini-3.8-flash` and `grok-4.6` are no longer offered to the account: removed.
+- PDF rebuild, 27 pages of the two test books, the same checker:
+
+| | Opus 5.5 | Opus 5.6 |
+|---|---|---|
+| pages ok at the end | 27 | 27 |
+| issues found by the first check | 10 (4 pages) | 4 (2 pages) |
+
+  The final text of both is identical by word count against the text layer.
+- Translation, 14 text segments at effort low:
+
+| | Sonnet 5.5 | Sonnet 5.6 |
+|---|---|---|
+| accepted at the first attempt | 12 (two needed a retry) | 14 |
+| median per call | 3.1 s | 5.6 s |
+
+- Defaults: PDF rebuild `claude-opus-5.6` high, check `gpt-6.2-sol` high (unchanged). The
+  translation default `gpt-6.2-sol` is the user's choice, not a result of this comparison.
+- Copilot session folders: 439 before, 439 after.
+
+## Providers and models (2.5.0)
+
+Final code of the PR, REAL calls where models are named.
+
+- Copies of ten existing projects (six `claude-cli`, four `copilot-sdk`): each loads with its
+  provider under the new name and its stored model unchanged; three validated, one exported.
+- A PDF project converted with 2.4.0 (13 pages): `pdf convert` makes no call, no page is stale.
+- The same small book (14 segments) as two new EPUB projects: default (`copilot` /
+  `gpt-6.2-sol`) and `start --provider claude` (`sonnet`): 14 / 14 at the first attempt each,
+  exports clean in EPUBCheck.
+- In Chrome: what the three selects show equals what is sent after every change of provider,
+  model and effort tried, and after a refused save.
+- Review: one round of three models; no change was needed.

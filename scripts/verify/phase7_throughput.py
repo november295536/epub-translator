@@ -122,7 +122,7 @@ class CountingBackend:
     def __init__(self, inner, recorder: Recorder):
         self.inner = inner
         self.recorder = recorder
-        for attr in ('name', 'capabilities', 'default_model', 'auth_hint'):
+        for attr in ('name', 'capabilities', 'default_model'):
             setattr(self, attr, getattr(inner, attr))
 
     def list_models(self):

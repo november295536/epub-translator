@@ -1,4 +1,4 @@
-"""Image input (LLMRequest.images): only copilot-sdk sends images, for the
+"""Image input (LLMRequest.images): only the Copilot SDK sends images, for the
 models whose ModelInfo has `images`; the CLI backends refuse them before
 starting a process; the event record keeps their count and size only."""
 
@@ -23,7 +23,7 @@ from src.llm import (
 )
 from src.llm import copilot_sdk
 from src.llm.claude_cli import ClaudeCLI
-from src.llm.copilot_cli import MODELS, CopilotCLI
+from src.llm.copilot_models import MODELS
 from src.llm.copilot_sdk import IMAGES_REFUSED_MESSAGE, CopilotSDK
 from src.llm.fake import FakeBackend
 from tests.test_copilot_sdk import client  # noqa: F401 - the fake SDK client fixture
@@ -38,6 +38,11 @@ JPEG = Image(b'\xff\xd8 two', 'image/jpeg')
 def _req(model='claude-haiku-5.5', images=(), prompt='What does it show?'):
     return LLMRequest(system='', messages=[Message('user', prompt)], model=model, timeout=30,
                       images=list(images))
+
+
+@pytest.fixture(autouse=True)
+def a_model_without_images(monkeypatch):
+    monkeypatch.setattr(copilot_sdk, 'MODELS', [*MODELS, ModelInfo('text-only', 'Text only', '')])
 
 
 class TestDefaults:
@@ -57,26 +62,12 @@ class TestDefaults:
 
     def test_capabilities(self):
         assert CopilotSDK.capabilities.images is True
-        assert CopilotCLI.capabilities.images is False
         assert ClaudeCLI.capabilities.images is False
         assert FakeBackend.capabilities.images is True
-        # copilot-sdk's are copilot-cli's otherwise
-        assert CopilotSDK.capabilities.reports_usage == CopilotCLI.capabilities.reports_usage
 
     def test_measured_models(self):
         """As measured with scripts/verify/pdf_image_check.py (Copilot CLI 1.0.128)."""
-        without = {m.alias for m in CopilotSDK().list_models() if not m.images}
-        assert without == {'gemini-4-argon', 'gemini-3.8-flash', 'grok-4.6'}
-
-    def test_copilot_cli_lists_no_images(self):
-        """copilot-cli shares the model list but sends no images."""
-        listed = CopilotCLI().list_models()
-        assert [m.alias for m in listed] == [m.alias for m in MODELS]
-        assert [m.efforts for m in listed] == [m.efforts for m in MODELS]
-        assert all(m.images is False for m in listed)
-        assert not any(m.images for m in ClaudeCLI().list_models())
-        assert any(m.images for m in MODELS)  # the shared list is unchanged
-        assert FakeBackend().list_models() == [ModelInfo('fake-model', 'Fake', '', images=True)]
+        assert all(m.images for m in MODELS)
 
 
 class TestCopilotSDK:
@@ -98,7 +89,7 @@ class TestCopilotSDK:
         CopilotSDK().complete(_req(), threading.Event())
         assert client.sessions[0].kwargs == {}
 
-    @pytest.mark.parametrize('model', ['gemini-4-argon', 'no-such-model'])
+    @pytest.mark.parametrize('model', ['text-only', 'no-such-model'])
     def test_model_without_images_refused_before_any_call(self, monkeypatch, model):
         made = []
         monkeypatch.setattr(copilot_sdk, '_new_client', lambda: made.append(1))
@@ -113,13 +104,13 @@ class TestCopilotSDK:
         # the session runs the default model measured, not the runtime's own
         assert client.sessions[0].options['model'] == CopilotSDK.default_model
         assert response.model == CopilotSDK.default_model
-        monkeypatch.setattr(CopilotSDK, 'default_model', 'gemini-4-argon')
+        monkeypatch.setattr(CopilotSDK, 'default_model', 'text-only')
         with pytest.raises(BackendUnavailableError) as raised:
             CopilotSDK().complete(_req(model='', images=[PNG]), threading.Event())
-        assert str(raised.value) == f'{IMAGES_REFUSED_MESSAGE}：gemini-4-argon'
+        assert str(raised.value) == f'{IMAGES_REFUSED_MESSAGE}：text-only'
         assert len(client.sessions) == 1
 
-    @pytest.mark.parametrize('model', ['claude-haiku-5.5', 'gemini-4-argon'])
+    @pytest.mark.parametrize('model', ['claude-haiku-5.5', 'text-only'])
     def test_cancel_comes_first(self, monkeypatch, model):
         made = []
         monkeypatch.setattr(copilot_sdk, '_new_client', lambda: made.append(1))
@@ -171,7 +162,7 @@ class TestCopilotSDK:
         monkeypatch.setattr(copilot_sdk, slow, step)
         made = []
         monkeypatch.setattr(copilot_sdk, '_new_client', lambda: made.append(1))
-        with pytest.raises(CallTimeoutError, match='^copilot-sdk timed out after 30 s$'):
+        with pytest.raises(CallTimeoutError, match='^copilot timed out after 30 s$'):
             CopilotSDK().complete(_req(images=[PNG]), threading.Event())
         assert copilot_sdk._runtime._loop is None and made == []
 
@@ -183,7 +174,7 @@ class TestCopilotSDK:
         monkeypatch.setattr(copilot_sdk, 'time', SimpleNamespace(monotonic=lambda: 5.0))
         request = _req(images=[PNG])
         request.timeout = 0  # the clock stands still: due exactly now
-        with pytest.raises(CallTimeoutError, match='^copilot-sdk timed out after 0 s$'):
+        with pytest.raises(CallTimeoutError, match='^copilot timed out after 0 s$'):
             CopilotSDK().complete(request, threading.Event())
         assert copilot_sdk._runtime._loop is None  # nothing was submitted
         assert made == []
@@ -197,25 +188,24 @@ class TestCopilotSDK:
         assert made == []
 
     def test_model_without_images_still_takes_text(self, client):  # noqa: F811
-        CopilotSDK().complete(_req(model='gemini-4-argon'), threading.Event())
+        CopilotSDK().complete(_req(model='text-only'), threading.Event())
         assert len(client.sessions) == 1
 
 
 class TestCLIBackendsRefuse:
 
-    @pytest.mark.parametrize('backend', [ClaudeCLI(), CopilotCLI()], ids=lambda b: b.name)
-    def test_refused_before_process(self, backend, monkeypatch):
+    def test_refused_before_process(self, monkeypatch):
+        backend = ClaudeCLI()
         started = []
         monkeypatch.setattr(cli, 'run_process', lambda *a, **k: started.append(a))
         model = backend.default_model
         with pytest.raises(BackendUnavailableError) as raised:
             backend.complete(_req(model=model, images=[PNG]), threading.Event())
-        assert str(raised.value) == f'{backend.name}: {cli.IMAGES_NEED_SDK_MESSAGE}'
-        assert 'copilot-sdk' in str(raised.value)
+        assert str(raised.value) == 'Claude 目前不支援圖片'
         assert started == []
 
-    @pytest.mark.parametrize('backend', [ClaudeCLI(), CopilotCLI()], ids=lambda b: b.name)
-    def test_cancel_comes_first(self, backend, monkeypatch):
+    def test_cancel_comes_first(self, monkeypatch):
+        backend = ClaudeCLI()
         started = []
         monkeypatch.setattr(cli, 'run_process', lambda *a, **k: started.append(a))
         cancel = threading.Event()
@@ -239,7 +229,7 @@ class TestEventRecord:
 
     def _call(self, tmp_path, **fields):
         ev = RunEvents(str(tmp_path), 'cli', run_id='20260101T000000Z-abcdef')
-        assert ev.call(kind='request', backend='copilot-sdk', model='claude-haiku-5.5',
+        assert ev.call(kind='request', backend='copilot', model='claude-haiku-5.5',
                        effort=None, timeout=30, seconds=1.0, outcome='accepted', **fields)
         with open(events.events_path(str(tmp_path))) as f:
             return json.loads(f.readlines()[-1])
@@ -313,10 +303,8 @@ class TestEventRecord:
 
 def test_model_api_images_per_backend():
     """`GET …/model` lists each backend's models with their own `images`."""
-    from src.core.translator import available_backends
+    from src.core.translator import available_providers
     images = {b['name']: {m['alias']: m['images'] for m in b['models']}
-              for b in available_backends()}
-    assert not any(images['copilot-cli'].values())
-    assert not any(images['claude-cli'].values())
-    assert images['copilot-sdk']['claude-sonnet-5.5'] is True
-    assert images['copilot-sdk']['grok-4.6'] is False
+              for b in available_providers()}
+    assert not any(images['claude'].values())
+    assert images['copilot']['claude-sonnet-5.6'] is True

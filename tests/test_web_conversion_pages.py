@@ -140,9 +140,11 @@ def test_an_interrupted_redo_is_said(client, backend, converted):
     assert _card(client)[1] == '轉換還沒完成，4 / 5 頁'
 
 
-def test_conversion_page_lists_the_models_that_take_images(client, converted):
-    models = _data(_html(client), 'pageModelList')
-    assert models and all(m['images'] for m in models)
+def test_conversion_page_lists_the_providers(client, converted):
+    html = _html(client)
+    assert [p['name'] for p in _data(html, 'providers')] == ['copilot', 'claude']
+    assert _data(html, 'pageDefaults')['rebuild_model'] == 'claude-opus-5.6'
+    assert _data(html, 'conversionData')['settings']['check_provider'] == 'copilot'
 
 
 # --- the pages -----------------------------------------------------------------------
@@ -175,9 +177,9 @@ def test_pages_that_need_the_epub_say_so(client, converted):
 
 def test_new_page_offers_the_translation_models(client):
     html = _html(client, '/new')
-    assert '"backend": "copilot-sdk"' in html
+    assert '"backend": "copilot"' in html
     default = pp.default_translation()
-    assert default['backend'] == 'copilot-sdk' and default['effort'] == 'low'
+    assert default['backend'] == 'copilot' and default['effort'] == 'low'
     assert "value=\"translate\" x-model=\"after\"" in html and '停下來讓我校對' in html
 
 
@@ -280,11 +282,16 @@ CONVERSION = {
              'message': None, 'todo': [2, 3]},
     'pages': [{'n': 1, 'status': 'ok'}, {'n': 2, 'status': 'pending'}, {'n': 3, 'status': 'pending'}],
     'structure': {'kind': 'outline', 'headings': 2},
-    'settings': {'rebuild_model': 'm', 'rebuild_effort': 'low', 'check_model': 'gone', 'check_effort': 'low'},
-    'translation': {'backend': 'copilot-sdk', 'model': 'm', 'effort': 'low'}}
-MODELS = [{'name': 'copilot-sdk', 'models': [{'alias': 'm', 'label': 'M', 'description': '',
-                                              'efforts': ['low', 'high']}]}]
-START = "const c = h.component(h.conversionPage('/api', '/project/book', h.input.data, h.input.models, h.input.models[0].models)); c.init();"
+    'settings': {'rebuild_provider': 'copilot', 'rebuild_model': 'm', 'rebuild_effort': 'low',
+                 'check_provider': 'copilot', 'check_model': 'gone', 'check_effort': 'low'},
+    'translation': {'backend': 'copilot', 'model': 'm', 'effort': 'low'}}
+MODELS = [{'name': 'copilot', 'label': 'Copilot', 'default_model': 'x-2', 'models': [
+              {'alias': 'm', 'label': 'M', 'description': '', 'efforts': ['low', 'high'], 'images': True},
+              {'alias': 'x-2', 'label': 'X-2 Two', 'description': '', 'efforts': [], 'images': True}]},
+          {'name': 'claude', 'label': 'Claude', 'default_model': 'opus', 'models': [
+              {'alias': 'sonnet', 'label': 'Sonnet', 'description': '', 'efforts': ['none', 'low'], 'images': False},
+              {'alias': 'opus', 'label': 'Opus', 'description': '', 'efforts': ['none', 'low'], 'images': False}]}]
+START = "const c = h.component(h.conversionPage('/api', '/project/book', h.input.data, h.input.models, h.input.data.settings)); c.init();"
 
 
 def test_progress_follows_the_stream(script):
@@ -341,14 +348,50 @@ def test_a_snapshot_of_another_stage_loads_the_page_again(script):
 def test_another_model_goes_with_the_next_start(script):
     stopped = {**CONVERSION, 'task': {**CONVERSION['task'], 'state': 'paused', 'error': 'E', 'todo': []}}
     out = script(START + '''
-        const seen = [c.canChangeModels(), c.modelsChanged(), !!c.roles.model('check')];
-        c.roles.pick('check', 'm');
+        const seen = [c.canChangeModels(), c.modelsChanged(), !!c.roles.check.info(), c.modelText('check')];
+        c.roles.check.pickModel('m');
         seen.push(c.modelsChanged());
         await c.start();
         return [...seen, h.sent[0][2], c.canChangeModels(), c.modelsChanged()];''', data=stopped, models=MODELS,
         replies=[[200, {'task': CONVERSION['task']}]])
-    settings = {'rebuild_model': 'm', 'rebuild_effort': 'low', 'check_model': 'm', 'check_effort': 'low'}
-    assert out == [True, False, False, True, {'settings': settings}, False, False]
+    settings = {**CONVERSION['settings'], 'check_model': 'm'}
+    assert out == [True, False, False, 'Copilot，gone，low', True, {'settings': settings}, False, False]
+
+
+def test_the_model_choice(script):
+    out = script('''
+        const picked = [], start = {backend: 'copilot', model: 'm', effort: 'high'};
+        const c = modelChoice(h.input.models, start, {onPick: x => picked.push(x)});
+        const state = c => [c.backend, c.model, c.effort];
+        const seen = [c.text(), c.groups().map(g => g.label)];
+        c.pickProvider('claude');       // its models and its default
+        seen.push(state(c), c.groups().map(g => [g.label, g.models.map(m => m.alias)]));
+        c.pickEffort('none');
+        c.pickProvider('copilot');
+        seen.push(state(c), picked);
+        const page = {images: true, preferred: {model: 'm', effort: 'high'}};
+        const role = modelChoice(h.input.models, {...start, model: 'x-2', effort: null}, page);
+        seen.push(role.providers.map(p => p.reason));
+        role.pickProvider('copilot');   // the role's default
+        seen.push(state(role), modelChoice(h.input.models, {...start, model: 'gone'}).value());
+        return seen;''', models=MODELS)
+    assert out == [
+        'Copilot，M，high', ['Copilot', 'X'],
+        ['claude', 'opus', 'low'], [['Claude', ['sonnet', 'opus']]],
+        ['copilot', 'x-2', None],
+        [{'backend': 'claude', 'model': 'opus'}, {'effort': 'none'}, {'backend': 'copilot', 'model': 'x-2'}],
+        ['', '目前不支援圖片'], ['copilot', 'm', 'high'], None]
+
+
+def test_every_page_with_a_model_has_the_three_selects(client, converted):
+    def selects(html):
+        return re.findall(r'<select id="(\w+)-(provider|model|effort)"', html)
+    three = ['provider', 'model', 'effort']
+    roles = [(role, x) for role in ('rebuild', 'check') for x in three]
+    translation = [('translation', x) for x in three]
+    # the EPUB's, then the PDF's options
+    assert selects(_html(client, '/new')) == translation * 2 + roles
+    assert selects(_html(client, PAGE)) == translation + roles
 
 
 def test_generate_warns_of_failed_pages_and_sends_the_model(script):
@@ -358,7 +401,7 @@ def test_generate_warns_of_failed_pages_and_sends_the_model(script):
     assert script(code, data=data, models=MODELS, confirm=False) == [1, [], 'here']
     assert script(code, data=data, models=MODELS, replies=[[200, {'translation': {'state': 'running'}}]]) == [
         1, [['POST', '/api/generate', {'start_translation': True, 'translation': {
-            'backend': 'copilot-sdk', 'model': 'm', 'effort': 'high'}}]], '/project/book/translation']
+            'backend': 'copilot', 'model': 'm', 'effort': 'high'}}]], '/project/book/translation']
 
 
 REVIEW = {'n': 2, 'status': 'disputed', 'xhtml': '<p>a</p>', 'html': '<p>a</p>', 'issues': [], 'fixed': False,

@@ -6,16 +6,14 @@ done. Also the web pages of that stage."""
 
 from __future__ import annotations
 
-import dataclasses
 import json
 import os
 
 from flask import Blueprint, Response, abort, current_app, jsonify, request, send_file, send_from_directory, url_for
 
 from src.core.project import SettingError as TranslationSettingError
-from src.core.translator import available_backends
+from src.core.translator import available_providers
 from src.epub.extractor import EPUBError
-from src.llm.copilot_sdk import CopilotSDK
 from src.pdf import project as pdf_project
 from src.pdf import settings as pdf_settings
 from src.pdf.pages import page_status
@@ -29,8 +27,8 @@ conversion_bp = Blueprint('conversion', __name__)
 
 BASE = '/api/projects/<project_name>/conversion'
 # The settings a request may carry (the rest are CLI only)
-SETTING_KEYS = ('rebuild_model', 'rebuild_effort', 'check_model', 'check_effort', 'workers', 'timeout',
-                'pages', 'toc_pages', 'title', 'author')
+SETTING_KEYS = ('rebuild_provider', 'rebuild_model', 'rebuild_effort', 'check_provider', 'check_model',
+                'check_effort', 'workers', 'timeout', 'pages', 'toc_pages', 'title', 'author')
 FLAGGED = ('disputed', 'failed')
 
 
@@ -157,7 +155,7 @@ def conversion_data(project_name: str, project_dir: str) -> dict:
         # why the pages that wait for the user do (the texts of their page files)
         'flagged': [{'n': n, 'status': status, **_reasons(work.read_page(n) or {})}
                     for n, status in info['statuses'].items() if status in FLAGGED],
-        'settings': work.read_json('settings.json'),
+        'settings': pdf_settings.read(work.read_json('settings.json')),
         'structure': {'kind': info['structure'], 'headings': info['entries']},
         'problems': [{'page': page, 'message': message} for page, message in info['problems']],
         'tokens': {'in': info['tokens_in'], 'out': info['tokens_out'], 'calls': info['calls']},
@@ -241,27 +239,17 @@ def pause_conversion(project_name: str):
     return _started(task)
 
 
-def models_data() -> dict:
-    return {
-        'models': [dataclasses.asdict(m) for m in CopilotSDK().list_models() if m.images],
+@conversion_bp.route('/api/conversion/models')
+def conversion_models():
+    """The providers and their models (a conversion takes only those with
+    `images`), and the default settings, for the page that creates a project."""
+    return jsonify({
+        'providers': available_providers(),
         'defaults': {key: pdf_settings.DEFAULTS[key] for key in SETTING_KEYS},
         'workers_max': pdf_settings.MAX_WORKERS,
         'timeout_min': pdf_settings.TIMEOUT_RANGE[0],
         'timeout_max': pdf_settings.TIMEOUT_RANGE[1],
-    }
-
-
-@conversion_bp.route('/api/conversion/models')
-def conversion_models():
-    """The models a conversion can use (image input), for the page that
-    creates a project."""
-    return jsonify(models_data())
-
-
-@conversion_bp.route(f'{BASE}/models')
-def project_conversion_models(project_name: str):
-    _project_dir(project_name)
-    return jsonify(models_data())
+    })
 
 
 # --- pages ---------------------------------------------------------------------
@@ -415,8 +403,7 @@ def conversion_page(project_name: str):
     project_dir = _project_dir(project_name)
     return views.conversion_page('project/conversion.html', project_name, project_dir,
                                  data=conversion_data(project_name, project_dir),
-                                 page_models=models_data()['models'],
-                                 translation_backends=available_backends())
+                                 page_defaults=pdf_settings.DEFAULTS, providers=available_providers())
 
 
 @conversion_bp.route('/project/<project_name>/conversion/page/<int:n>')

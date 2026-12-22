@@ -39,7 +39,7 @@ from src.core.project import (ProjectData, ProjectLock, ProjectLockedError, Proj
 from src.pdf import pipeline
 from src.pdf.pages import page_status
 from src.pdf.probe import count_pages
-from src.pdf.settings import BACKEND, SettingError, merge
+from src.pdf.settings import SettingError, merge
 from src.pdf.workdir import WorkDir
 from src.pdf.xhtml import clean_reply, shape_problems
 
@@ -207,7 +207,7 @@ def create(pdf_path: str, project_dir: str, overrides: dict | None = None,
     if is_pdf_project(project_dir) or ProjectManager(project_dir).exists():
         raise PdfProjectError(f'專案已存在：{project_dir}')
     settings = merge(None, overrides or {})
-    chosen = _choice(_translation_data(project_dir, translation)) if translation else None
+    chosen = _choice(_translation_data(project_dir, None, translation)) if translation else None
     count = count_pages(pdf_path)   # not a PDF: raises before anything is written
     if count is None:
         raise PdfProjectError('PDF 有密碼保護，無法讀取')
@@ -316,35 +316,37 @@ def check_convert(project_dir: str, *, redo: set[int] | frozenset = frozenset(),
 KEPT_SETTINGS = ('backend', 'model', 'effort', 'timeout', 'brief')
 
 
-def _translation_data(project_dir: str, *choices: dict | None) -> ProjectData:
+def _translation_data(project_dir: str, stored: dict | None, choice: dict | None = None) -> ProjectData:
     """The settings the generated project gets, as a ProjectData: those of
-    its project.json, or for a first generate the conversion's backend with
-    its default model (a PDF project needs that backend anyway); then each
-    choice ({backend, model, effort}, all optional) by the rules of
-    select_model (its SettingError). Nothing is saved."""
+    its project.json, or for a first generate the default provider with
+    its default model (as create_project); then the
+    `stored` choice of the state as it is (a `_choice`: its model may no
+    longer be offered), then `choice` ({backend, model, effort}, all optional)
+    by the rules of select_model (its SettingError). Nothing is saved."""
     pm = ProjectManager(project_dir)
     if pm.exists():
         pm.load()
     else:
         pm.data = ProjectData(epub_path='', project_dir=project_dir)
-        pm.select_model(BACKEND, None)
-    for choice in choices:
-        if choice:
-            pm.select_model(choice.get('backend'), choice.get('model'), effort=choice.get('effort'))
+        pm.select_model(llm.DEFAULT_PROVIDER, None)
+    if stored:
+        pm.data.backend, pm.data.model = llm.provider_name(stored['backend']), stored['model']
+        pm.data.effort = stored['effort']
+    if choice:
+        pm.select_model(choice.get('backend'), choice.get('model'), effort=choice.get('effort'))
     return pm.data
 
 
 def _choice(data: ProjectData) -> dict:
     settings = call_settings(data)
-    return {'backend': settings.backend or llm.default_backend().name, 'model': settings.model,
-            'effort': settings.effort}
+    return {'backend': settings.provider, 'model': settings.model, 'effort': settings.effort}
 
 
 def default_translation() -> dict:
     """{backend, model, effort} a first generate gives without a choice."""
     pm = ProjectManager('')
     pm.data = ProjectData(epub_path='', project_dir='')
-    pm.select_model(BACKEND, None)
+    pm.select_model(llm.DEFAULT_PROVIDER, None)
     return _choice(pm.data)
 
 

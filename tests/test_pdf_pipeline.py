@@ -153,7 +153,7 @@ def test_page_range_test_run(tmp_path, book):
 def test_cli_pdf2epub_then_init(tmp_path, book, monkeypatch):
     from translate import cli
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(pipeline, 'make_backend', lambda: FakeBackend(responder=pf.responder()))
+    monkeypatch.setattr(pipeline, 'make_backend', lambda _provider: FakeBackend(responder=pf.responder()))
     result = CliRunner().invoke(cli, ['pdf2epub', book, '--init', '-w', '2', '--title', 'Given Title'])
     assert result.exit_code == 0, result.output
     assert os.path.exists('pdf-work/book/report.html') and os.path.exists('pdf-work/book.epub')
@@ -168,7 +168,7 @@ def test_cli_pdf2epub_then_init(tmp_path, book, monkeypatch):
 def test_cli_stops_with_exit_1_on_an_expired_login(tmp_path, book, monkeypatch):
     from translate import cli
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(pipeline, 'make_backend', lambda: FakeBackend([AuthError('expired')] * 5))
+    monkeypatch.setattr(pipeline, 'make_backend', lambda _provider: FakeBackend([AuthError('expired')] * 5))
     result = CliRunner().invoke(cli, ['pdf2epub', book])
     assert result.exit_code == 1 and 'AuthError' in result.output
 

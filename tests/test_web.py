@@ -476,7 +476,8 @@ class TestModelAPI:
         assert response.status_code == 200
         data = response.get_json()
         assert data['current'] == 'sonnet'
-        assert len(data['available']) == 3
+        assert [p['name'] for p in data['providers']] == ['copilot', 'claude']
+        assert len(data['providers'][1]['models']) == 3
 
     def test_set_model(self, client, project_with_translations):
         response = client.put(
@@ -538,7 +539,7 @@ class TestModelAPI:
 
     @pytest.mark.parametrize('body, saved', [
         ({'model': 'opus'}, (None, 'opus')),
-        ({'model': 'fake-model', 'backend': 'copilot-cli'}, ('copilot-cli', 'fake-model')),
+        ({'model': 'fake-model', 'backend': 'copilot'}, ('copilot', 'fake-model')),
     ])
     def test_failed_save_restores_backend_and_model(self, client, project_with_translations,
                                                     monkeypatch, body, saved):
@@ -547,7 +548,7 @@ class TestModelAPI:
         import src.llm as llm
         from src.llm.fake import FakeBackend
         from src.web.tasks import TaskManager
-        monkeypatch.setitem(llm.BACKENDS, 'copilot-cli', lambda: FakeBackend([]))
+        monkeypatch.setitem(llm.BACKENDS, 'copilot', lambda: FakeBackend([]))
         pm = ProjectManager(os.path.join(project_with_translations, PROJECT_NAME))
         pm.load()
         pm.set_model('haiku')
@@ -1873,7 +1874,7 @@ class TestWorkerEventsAndLogs:
             {'event': 'progress', 'data': {'completed': 1, 'total': 2, 'percent': 50.0}},
             {'event': 'segment_complete', 'data': {'segment_id': 'ch1_seg0003',
                                                    'translated_text': ('<p>' + '譯' * 300)[:200],
-                                                   'model': 'sonnet'}},
+                                                   'provider': 'fake', 'model': 'sonnet'}},
             {'event': 'segment_error', 'data': {
                 'segment_id': 'ch2_seg0001',
                 'error': 'Translation failed after 4 attempts: boom'}},
@@ -2486,15 +2487,16 @@ class TestDeleteGuard:
 
 
 class TestBackendModels:
-    """Item 12: models, default model and auth hint come from the backend."""
+    """Item 12: models and default model come from the backend."""
 
     def test_model_api_uses_backend_models(self, client, project_with_translations):
         fake = FakeBackend(replies=[])
         with use_fake_backend(fake):
             data = client.get(f'/api/projects/{PROJECT_NAME}/model').get_json()
-            assert data['available'] == [{'alias': 'fake-model', 'label': 'Fake',
-                                          'description': '', 'efforts': [],
-                                          'images': True}]
+            assert data['providers'][1] == {
+                'name': 'claude', 'label': 'Fake', 'default_model': 'fake-model',
+                'models': [{'alias': 'fake-model', 'label': 'Fake', 'description': '', 'efforts': [],
+                            'images': True}]}
             assert client.put(f'/api/projects/{PROJECT_NAME}/model',
                               json={'model': 'sonnet'}).status_code == 400
             assert client.put(f'/api/projects/{PROJECT_NAME}/model',
@@ -2527,9 +2529,7 @@ class TestBackendModels:
         with use_fake_backend(FakeBackend(replies=[])):
             for page in ('translation', 'review/chapter/ch1'):
                 html = client.get(f'/project/{PROJECT_NAME}/{page}').get_data(as_text=True)
-                assert 'claude' not in html.lower()
-                assert 'sonnet' not in html
-                assert 'fake: sign in again' in html
+                assert 'sonnet' not in html and '/login' not in html
 
 
 class TestTemplatesHandleErrors:
@@ -2537,8 +2537,8 @@ class TestTemplatesHandleErrors:
 
     def test_model_select_reverts_on_error(self, client):
         html = client.get(f'/project/{PROJECT_NAME}/translation').get_data(as_text=True)
-        # Phase 7: the select shows the stored backend/model again
-        assert "document.getElementById('model-select').value = previous;" in html
+        # the selects show the stored choice again (run in test_effort_timeout)
+        assert 'if (!await this.putSettings(changed)) Object.assign(this.choice, this.stored);' in html
         assert "this.settingsError = (data && data.error) || '模型設定失敗'" in html
 
     def test_retry_button_reactive(self, client):
@@ -3088,18 +3088,15 @@ class TestRound2StoredModelOption:
 
     def test_unlisted_stored_model_shown(self, client):
         html = client.get(f'/project/{PROJECT_NAME}/translation').get_data(as_text=True)
-        # Phase 7: options are backend/model keys
-        assert ("if (!this.availableModels.some(m => m.key === this.modelKey()))" in html)
-        assert ("{ alias: this.model, label: this.model, description: '目前設定，後端未列出',\n"
-                "                                              efforts: data.efforts, "
-                "backend: this.backend, key: this.modelKey() }") in html
+        assert ('<template x-if="!choice.info()"><option :value="choice.model" selected '
+                'x-text="choice.model + \'（目前不能用）\'"></option></template>') in html
 
     def test_model_unchanged_by_reading(self, client, project_with_translations):
         TaskManager._instance = None
         with use_fake_backend(FakeBackend()):
             data = client.get(f'/api/projects/{PROJECT_NAME}/model').get_json()
         assert data['current'] == 'sonnet'
-        assert [m['alias'] for m in data['available']] == ['fake-model']
+        assert [m['alias'] for m in data['providers'][1]['models']] == ['fake-model']
         assert _load(project_with_translations)  # loads; nothing saved
         pm = ProjectManager(os.path.join(project_with_translations, PROJECT_NAME))
         pm.load()
@@ -4021,7 +4018,7 @@ eval(page + '; global.translationController = translationController;');
         if node is None:
             pytest.skip('node is not installed')
         html = client.get(f'/project/{PROJECT_NAME}/translation').get_data(as_text=True)
-        start = html.index('<script>\nfunction translationController()') + len('<script>')
+        start = html.index('<script>\nconst PROVIDER_LABELS') + len('<script>')
         script = html[start:html.index('</script>', start)]
         out = subprocess.run([node, '-e', self.HARNESS, scenario], input=script,
                              capture_output=True, text=True, timeout=30)

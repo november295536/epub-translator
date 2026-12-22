@@ -29,8 +29,8 @@ logger = logging.getLogger(__name__)
 
 
 def available_models(backend: str | None = None) -> list[dict]:
-    """The models of the backend named `backend` (None: the default one), as
-    dicts (alias, label, description)."""
+    """The models of the provider `backend` (None: the one of a project that
+    names none), as dicts of ModelInfo."""
     return [asdict(m) for m in llm.backend_for(backend).list_models()]
 
 
@@ -39,9 +39,11 @@ def default_model(backend: str | None = None) -> str:
     return llm.backend_for(backend).default_model
 
 
-def available_backends() -> list[dict]:
-    """Every backend a project can use: name and models."""
-    return [{'name': name, 'models': available_models(name)} for name in llm.BACKENDS]
+def available_providers() -> list[dict]:
+    """Every provider with its models: the one shape of every page and API
+    answer that offers a choice of a model."""
+    return [{'name': name, 'label': llm.provider_label(name), 'default_model': default_model(name),
+             'models': available_models(name)} for name in llm.BACKENDS]
 
 _SHARED_RULES = """1. 使用台灣慣用的繁體中文用語
 2. 專業術語請保留原文並用括號標註，例如：機器學習（machine learning）

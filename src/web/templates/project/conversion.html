@@ -1,9 +1,9 @@
 {% extends "project/layout.html" %}
-{% from "_model_choice.html" import page_model_choice, translation_choice %}
+{% from "_model_choice.html" import model_choice, page_model_choice %}
 {% set project_url = '/project/' ~ project_name %}
 
 {% block content %}
-<div x-data="conversionPage('/api/projects/{{ project_name }}/conversion', '{{ project_url }}', conversionData, translationBackends, pageModelList)">
+<div x-data="conversionPage('/api/projects/{{ project_name }}/conversion', '{{ project_url }}', conversionData, providers, pageDefaults)">
 <div class="with-aside">
     <div class="aside-main">
         <h2 x-text="headline()">PDF 轉換</h2>
@@ -82,7 +82,7 @@
                             <input type="checkbox" x-model="startTranslation">
                             <span>生成後直接開始翻譯<span class="muted">開始翻譯後，頁面和結構就不能再改</span></span>
                         </label>
-                        <div x-show="startTranslation">{{ translation_choice() }}</div>
+                        <div x-show="startTranslation">{{ model_choice('choice', 'translation', '翻譯模型') }}</div>
                         <button class="btn btn-primary btn-wide" @click="generate()" :disabled="busy"
                                 x-text="busy ? '生成中…' : (startTranslation ? '生成並開始翻譯' : '只生成 EPUB')">生成 EPUB</button>
                         <p class="field-note">生成後可以隨時下載 EPUB。</p>
@@ -112,29 +112,27 @@
             </section>
         </template>
 
-        <template x-if="c.settings">
-            <section>
-                <h2>轉換設定</h2>
-                <template x-if="canChangeModels()">
-                    <div>
-                        {{ page_model_choice() }}
-                        <div class="changed-models" x-show="modelsChanged()">
-                            <p class="field-note">換了模型，轉換好的頁面也會用新的模型重新轉換；你改過或核准的頁會保留。</p>
-                            <button class="btn btn-primary btn-wide" @click="start()" :disabled="busy"
-                                    x-text="c.stage === 'converting' ? '用新的模型繼續轉換' : '用新的模型重新轉換'"></button>
-                        </div>
+        <section>
+            <h2>轉換設定</h2>
+            <template x-if="canChangeModels()">
+                <div>
+                    {{ page_model_choice() }}
+                    <div class="changed-models" x-show="modelsChanged()">
+                        <p class="field-note">換了模型，轉換好的頁面也會用新的模型重新轉換；你改過或核准的頁會保留。</p>
+                        <button class="btn btn-primary btn-wide" @click="start()" :disabled="busy"
+                                x-text="c.stage === 'converting' ? '用新的模型繼續轉換' : '用新的模型重新轉換'"></button>
                     </div>
-                </template>
-                <dl class="settings-list">
-                    <template x-if="!canChangeModels()"><dt>重建模型</dt></template>
-                    <template x-if="!canChangeModels()"><dd x-text="modelText('rebuild')"></dd></template>
-                    <template x-if="!canChangeModels()"><dt>檢查模型</dt></template>
-                    <template x-if="!canChangeModels()"><dd x-text="modelText('check')"></dd></template>
-                    <dt>同時處理</dt><dd x-text="c.settings.workers + ' 頁'"></dd>
-                    <dt>轉換完</dt><dd x-text="c.after === 'translate' ? '直接翻譯到完' : '停下來校對'"></dd>
-                </dl>
-            </section>
-        </template>
+                </div>
+            </template>
+            <dl class="settings-list">
+                <template x-if="!canChangeModels()"><dt>重建模型</dt></template>
+                <template x-if="!canChangeModels()"><dd x-text="modelText('rebuild')"></dd></template>
+                <template x-if="!canChangeModels()"><dt>檢查模型</dt></template>
+                <template x-if="!canChangeModels()"><dd x-text="modelText('check')"></dd></template>
+                <dt>同時處理</dt><dd x-text="c.settings.workers + ' 頁'"></dd>
+                <dt>轉換完</dt><dd x-text="c.after === 'translate' ? '直接翻譯到完' : '停下來校對'"></dd>
+            </dl>
+        </section>
     </aside>
 </div>
 </div>
@@ -143,8 +141,8 @@
 {% block scripts %}
 <script>
 const conversionData = {{ data|tojson }};
-const translationBackends = {{ translation_backends|tojson }};
-const pageModelList = {{ page_models|tojson }};
+const providers = {{ providers|tojson }};
+const pageDefaults = {{ page_defaults|tojson }};
 </script>
 <script src="{{ url_for('static', filename='models.js') }}"></script>
 <script src="{{ url_for('static', filename='conversion.js') }}"></script>

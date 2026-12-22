@@ -55,11 +55,12 @@ MAX_BRIEF_CHARS = 2000
 
 
 def check_backend(value) -> str:
-    """`value` when it names a backend (src.llm.BACKENDS); raises ValueError
-    otherwise."""
-    if type(value) is not str or value not in llm.BACKENDS:
-        raise ValueError(f'unknown backend: {value!r}')
-    return value
+    """The provider `value` names (src.llm.BACKENDS; an old stored name is
+    mapped); raises ValueError for anything else."""
+    name = llm.provider_name(value)
+    if type(name) is not str or name not in llm.BACKENDS:
+        raise ValueError(f'unknown provider: {value!r}')
+    return name
 
 
 class SettingError(ValueError):
@@ -108,12 +109,17 @@ def check_timeout(value) -> int:
 
 @dataclass(frozen=True)
 class CallSettings:
-    """What a model call of the project uses: backend name (None: the
-    default), model, effort (None: pass none) and timeout in seconds."""
+    """What a model call of the project uses: provider name (None: the
+    project names none), model, effort (None: pass none) and timeout in seconds."""
     backend: str | None
     model: str
     effort: str | None
     timeout: int
+
+    @property
+    def provider(self) -> str:
+        """The provider's name, also for a project that names none."""
+        return self.backend or llm.default_backend().name
 
     def call_args(self) -> dict:
         """Keyword arguments of TranslationEngine and TermExtractor for them."""
@@ -231,9 +237,9 @@ class ProjectData:
     # unchanged. Projects created since have 2. With 2 the prompt's context is
     # the previous segment's translation when it has one (translator.get_context)
     segmentation: int | None = None
-    # The backend `model` belongs to (a name of src.llm.BACKENDS); None: the
-    # file has no such key, which means the Claude CLI and is never written,
-    # so existing files round-trip unchanged
+    # The provider `model` belongs to (a name of src.llm.BACKENDS; new projects
+    # always name it); None: the file has no such key, which means Claude and
+    # is never written, so existing files round-trip unchanged
     backend: str | None = None
     # The book's brief (genre, tone, audience), placed at the top of the
     # translation prompt; None: the file has no such key, which is never
@@ -295,7 +301,7 @@ class ProjectManager:
 
     def create(self, epub_path: str, title: str, author: str,
                segments: list[Segment], source_sha256: str = '',
-               segmentation: int | None = None) -> ProjectData:
+               segmentation: int | None = None, translation: dict | None = None) -> ProjectData:
         """Create a new translation project (schema 2).
 
         Args:
@@ -307,6 +313,10 @@ class ProjectManager:
             segmentation: The rules `segments` were cut by (Segmenter.rules),
                 written to project.json; None: rules 1, not written (as
                 projects created before Phase 6). Anything else raises ValueError.
+            translation: {backend, model, effort}, all optional, by the rules
+                of select_model (its SettingError: nothing is written), on
+                top of the default provider and its default model; None: no
+                provider is named (as projects from before the field).
 
         A passthrough segment is created translated, its code as its text.
         """
@@ -348,6 +358,10 @@ class ProjectManager:
             segmentation=segmentation,
             segments=segment_states,
         )
+        if translation is not None:
+            self.select_model(llm.DEFAULT_PROVIDER, None)
+            self.select_model(translation.get('backend'), translation.get('model'),
+                              effort=translation.get('effort'))
         self.save()
         return self.data
 
@@ -371,7 +385,7 @@ class ProjectManager:
                     del s[key]
         segments = [SegmentState(**s) for s in raw_segments]
         if 'backend' in raw:  # absent: the default backend (None)
-            check_backend(raw['backend'])
+            raw['backend'] = check_backend(raw['backend'])
         if 'model' not in raw:
             raw['model'] = llm.backend_for(raw.get('backend')).default_model
         if 'segmentation' in raw:  # absent: rules 1 (None)
@@ -450,7 +464,7 @@ class ProjectManager:
             check_backend(backend)
         with self.mutex:
             if backend is not None:
-                self.data.backend = backend
+                self.data.backend = check_backend(backend)
             self.data.model = model
 
     def select_model(self, backend: str | None, model: str | None,
@@ -471,9 +485,9 @@ class ProjectManager:
             raise RuntimeError("No project loaded.")
         if backend is not None:
             try:
-                check_backend(backend)
-            except ValueError as e:
-                raise SettingError('backend', str(e)) from None
+                backend = check_backend(backend)
+            except ValueError:
+                raise SettingError('backend', f'無效的供應商：{backend}，可用：{", ".join(llm.BACKENDS)}') from None
             if backend == (self.data.backend or llm.default_backend().name):
                 backend = None  # the project's backend already: nothing to store
         if model is None and backend is not None:

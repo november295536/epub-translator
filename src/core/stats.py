@@ -10,6 +10,7 @@ import os
 from collections import Counter
 
 from src.core.events import EVENTS_VERSION, events_path
+from src.llm import provider_name
 
 # Outcomes of a call that returned a reply: the only ones whose duration
 # says how fast a model answers (not a pause's cancel, a quick error, a timeout)
@@ -81,7 +82,8 @@ def shape_problem(record) -> str | None:
 
 def read_records(path: str) -> tuple[list[dict], int]:
     """The records of an event file and the number of lines skipped (not
-    JSON, or shape_problem). ([], 0) when the file does not exist."""
+    JSON, or shape_problem). ([], 0) when the file does not exist. An old
+    provider name (before 2.5.0) reads as today's."""
     records, skipped = [], 0
     try:
         f = open(path, 'rb')
@@ -99,6 +101,8 @@ def read_records(path: str) -> tuple[list[dict], int]:
             if shape_problem(record) is not None:
                 skipped += 1
                 continue
+            if 'backend' in record:
+                record['backend'] = provider_name(record['backend'])
             records.append(record)
     return records, skipped
 
@@ -352,7 +356,7 @@ def text_report(stats: dict) -> list[str]:
              + (f'（略過 {stats["skipped_lines"]} 行無法解析的紀錄）'
                 if stats['skipped_lines'] else '')]
     lines.append('')
-    lines.append('依後端／模型／推理強度：')
+    lines.append('依供應商／模型／推理強度：')
     for g in stats['models']:
         lines.append(f'  {WORK_TEXT.get(g["work"], g["work"])}：'
                      f'{g["backend"]} / {g["model"]} / {g["effort"] or "-"}')
@@ -369,7 +373,7 @@ def text_report(stats: dict) -> list[str]:
                      f'{_secs(g["seconds_median"])}，p90 {_secs(g["seconds_p90"])}'
                      + (f'；逾時 {g["timeouts"]} 次' if g['timeouts'] else ''))
         if g['tokens_in'] is None:
-            lines.append('    tokens：後端未回報')
+            lines.append('    tokens：供應商未回報')
         else:
             lines.append(f'    tokens：輸入 {g["tokens_in"]}，輸出 {g["tokens_out"]}'
                          f'（{g["calls_with_tokens"]} 次呼叫有回報）')

@@ -153,10 +153,6 @@ r('12 engine default model hard-coded',
   [(TR, 'self.model = model if model is not None else self.backend.default_model',
     "self.model = model if model is not None else 'sonnet'")],
   ['tests/test_translator.py::TestEngineDefaultModel'])
-r('12 auth hint hard-coded in the page',
-  [('src/web/templates/project/translation.html', '{{ auth_hint|tojson }}',
-    "'Claude CLI 認證已過期，請在終端執行 claude /login 重新登入'")],
-  ['tests/test_web.py::TestBackendModels::test_pages_have_no_claude_specifics'])
 r('13 issue detail unbounded',
   [(TR, 'detail=message[:ERROR_MESSAGE_CHARS], blocking=True)]', 'detail=message, blocking=True)]')],
   ['tests/test_translator.py::TestBoundedErrorText'])
@@ -168,7 +164,7 @@ r('13 stderr quoted whole in the Claude error',
   [('src/llm/claude_cli.py', "f'{stderr.strip()[:ERROR_CHARS]}')", "f'{stderr.strip()}')")],
   ['tests/test_llm.py::TestClassificationOfReplies::test_error_messages_bounded'])
 r('14 timeout drops the output',
-  [(LLM, "                                 raw=self.redact(_text(e.output) + _text(e.stderr))[:KEPT_OUTPUT_CHARS])", "                                 )")],
+  [(LLM, "                                 raw=(_text(e.output) + _text(e.stderr))[:KEPT_OUTPUT_CHARS])", "                                 )")],
   ['tests/test_llm.py::TestTimeoutKeepsOutput'])
 r('15 missing program is a per-segment error',
   [(LLM, '            raise BackendUnavailableError(', '            raise LLMError(')],
@@ -405,7 +401,7 @@ r('R3-12 late finish keeps unbounded output',
     'output=stdout, stderr=stderr)')],
   ['tests/test_llm.py::TestRound3TimeoutOutputBounded'])
 r('R3-12 timeout raw not bounded',
-  [(LLM, 'raw=self.redact(_text(e.output) + _text(e.stderr))[:KEPT_OUTPUT_CHARS])', 'raw=self.redact(_text(e.output) + _text(e.stderr)))')],
+  [(LLM, 'raw=(_text(e.output) + _text(e.stderr))[:KEPT_OUTPUT_CHARS])', 'raw=(_text(e.output) + _text(e.stderr)))')],
   ['tests/test_llm.py::TestRound3TimeoutOutputBounded'])
 
 r('R4-1 re-translation applied to a replaced project',

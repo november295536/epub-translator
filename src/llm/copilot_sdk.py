@@ -33,9 +33,9 @@ available.`) and a refused effort (`Model 'x' does not support reasoning
 effort configuration`, `Reasoning effort 'x' is not supported for model
 'y'`) are JSON-RPC errors before any model call; a runtime that died fails
 the call in flight with ProcessExitedError. Rate limits, expired logins and
-refusals were not observed: the patterns are copilot_cli's (documented rate
-limit messages, guessed login and refusal ones). Only error messages are
-searched, never a reply.
+refusals were not observed: see the patterns in copilot_models.py. Only error
+messages are searched, never a reply, so a translation that mentions a rate
+limit is never taken for one.
 """
 
 from __future__ import annotations
@@ -61,9 +61,9 @@ from src.llm.base import (
     LLMResponse, ModelInfo, RateLimitError, RefusalError, TransientError, Usage,
 )
 from src.llm.cli import ERROR_CHARS, POLL_SECONDS, SYSTEM_PROMPT, flatten_prompt
-from src.llm.copilot_cli import (
+from src.llm.copilot_models import (
     _AUTH_PATTERN, _EFFORT_REJECTED_PATTERN, _RATE_LIMIT_PATTERN, _REFUSAL_PATTERN,
-    _UNAVAILABLE_PATTERN, AUTH_HINT, EFFORT_REJECTED_MESSAGE, MODELS, CopilotCLI, redact,
+    _UNAVAILABLE_PATTERN, AUTH_HINT, DEFAULT_MODEL, EFFORT_REJECTED_MESSAGE, MODELS, redact,
 )
 
 # Bound on the abort and the wait for the session to go idle; it is then
@@ -307,11 +307,14 @@ def _close_runtime() -> None:
 
 
 class CopilotSDK:
-    name = 'copilot-sdk'
-    default_model = CopilotCLI.default_model
-    auth_hint = AUTH_HINT
-    # As copilot-cli's, and images (for the models whose ModelInfo has them)
-    capabilities = dataclasses.replace(CopilotCLI.capabilities, images=True)
+    name = 'copilot'
+    label = 'Copilot'
+    default_model = DEFAULT_MODEL
+    # images: for the models whose ModelInfo has them
+    capabilities = Capabilities(
+        separate_system=False, multi_turn=False, reports_usage=True,
+        sampling_params=False, suggested_concurrency=1, images=True,
+    )
 
     def list_models(self) -> List[ModelInfo]:
         return list(MODELS)
@@ -434,7 +437,7 @@ class CopilotSDK:
                 await client.delete_session(session_id)
         except Exception:
             if created:
-                logger.warning('copilot-sdk: session %s not deleted; its folder in '
+                logger.warning('copilot: session %s not deleted; its folder in '
                                '~/.copilot/session-state/ is left', session_id)
 
 

@@ -36,7 +36,7 @@ def test_known_sources_found():
     sources = _sources()
     for path in (os.path.join(ROOT, 'translate.py'), os.path.abspath(__file__),
                  os.path.join(ROOT, 'scripts', 'verify', 'mutation.py'),
-                 os.path.join(PACKAGE, 'llm', 'copilot_cli.py'),
+                 os.path.join(PACKAGE, 'llm', 'copilot_models.py'),
                  os.path.join(PACKAGE, 'glossary', 'glossary_manager.py')):
         assert path in sources, path
     experiment = os.path.join(ROOT, 'plan', 'experiments', 'migrate_dryrun.py')

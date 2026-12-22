@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Image input check: which Copilot models take an image through copilot-sdk?
+"""Image input check: which Copilot models take an image through the Copilot SDK?
 
 Makes REAL model calls (one per model; they count against the Copilot
 quota); run it only on purpose. The image is generated here (invented
 content, no book page): a PNG of the text EXPECTED in a hand-made 5x7 pixel
-font, dark blue on white. For every model of `copilot_cli.MODELS` (or
+font, dark blue on white. For every model of `copilot_models.MODELS` (or
 --models) one call goes through the product's own backend
 (`CopilotSDK().complete`, so its session options, attachments, abort and
 delete) with the image and a prompt asking what text it shows. Every model
@@ -64,7 +64,7 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 sys.path.insert(0, ROOT)
 
 from src.llm import AuthError, BackendUnavailableError, Image, LLMRequest, Message  # noqa: E402
-from src.llm import copilot_cli, copilot_sdk  # noqa: E402
+from src.llm import copilot_models, copilot_sdk  # noqa: E402
 from src.llm.cli import run_process  # noqa: E402
 
 EXPECTED = 'BLUE 7419'
@@ -139,7 +139,7 @@ def reason(error: Exception) -> str:
     can hold paths): `model_unavailable` (the model is not offered to the
     account), `auth`, else `other`."""
     if isinstance(error, BackendUnavailableError) and \
-            copilot_cli._UNAVAILABLE_PATTERN.search(str(error)):
+            copilot_models._UNAVAILABLE_PATTERN.search(str(error)):
         return 'model_unavailable'
     if isinstance(error, AuthError):
         return 'auth'
@@ -202,7 +202,7 @@ def measure(model: str, image: Image, timeout: float) -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    aliases = [m.alias for m in copilot_cli.MODELS]
+    aliases = [m.alias for m in copilot_models.MODELS]
     parser.add_argument('--models', nargs='+', choices=aliases, default=aliases)
     parser.add_argument('--timeout', type=timeout_seconds, default=120)
     args = parser.parse_args(argv)

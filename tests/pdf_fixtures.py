@@ -143,7 +143,7 @@ def responder(rebuilt=None, issues=None, fixed=None):
 
 def use_translator(fake):
     """Every backend a project can name answers with `fake` inside the block
-    (a PDF project names copilot-sdk); models and rules stay the real ones."""
+    (new projects name copilot); models and rules stay the real ones."""
     return patch.dict(llm.BACKENDS, {
         name: type(cls.__name__, (cls,), {'complete': lambda self, request, cancel: fake.complete(request, cancel)})
         for name, cls in llm.BACKENDS.items()})

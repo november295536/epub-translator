@@ -11,11 +11,12 @@ from flask import Blueprint, redirect, request, jsonify, current_app
 
 from src.core import create as project_create
 from src.core.events import retired
-from src.core.project import ProjectLock, ProjectLockedError, ProjectManager, project_mutex
+from src.core.project import ProjectLock, ProjectLockedError, ProjectManager, SettingError, project_mutex
 from src.epub.extractor import EPUBError, EPUBExtractor
 from src.pdf import project as pdf_project
 from src.pdf.extract import missing_requirements
 from src.pdf.probe import MUPDF_LOCK, open_pdf
+from src.pdf.settings import SettingError as ConversionSettingError
 from src.web import views
 from src.web.blueprints.conversion import read_after, read_settings, read_translation
 from src.web.conversion_tasks import conversions, project_kind
@@ -185,8 +186,9 @@ def _pdf_metadata(path: str):
 
 @projects_bp.route('/api/projects', methods=['POST'])
 def create_project():
-    """Create a new translation project from an uploaded EPUB, or a PDF
-    project (`after`, `settings`, `translation`) whose conversion then starts."""
+    """Create a new translation project from an uploaded EPUB (`translation`:
+    its provider, model and effort), or a PDF project (`after`, `settings`,
+    `translation`) whose conversion then starts."""
     data = request.get_json()
     if not data or 'epub_path' not in data:
         return jsonify({'error': '未提供 EPUB 路徑'}), 400
@@ -222,9 +224,10 @@ def create_project():
             try:
                 # The new book takes the old one's place only once its
                 # project is saved: a failure leaves the old pair intact
-                created = project_create.create_project(project_dir, epub_path)
-            except EPUBError:
-                if new_dir:  # a book that cannot be read leaves no directory
+                created = project_create.create_project(
+                    project_dir, epub_path, read_translation(data.get('translation')))
+            except (EPUBError, ValueError):
+                if new_dir:  # a refused book or setting leaves no directory
                     shutil.rmtree(project_dir, ignore_errors=True)
                 raise
             finally:
@@ -246,6 +249,8 @@ def create_project():
         })
     except EPUBError as e:
         return jsonify({'error': f'無法解析 EPUB：{e}'}), 400
+    except (SettingError, ConversionSettingError) as e:
+        return jsonify({'error': str(e)}), 400
     except Exception as e:
         logger.exception("建立專案失敗")
         return jsonify({'error': f'建立專案失敗：{str(e)}'}), 500

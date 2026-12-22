@@ -392,7 +392,7 @@ class TestStatisticsRound1:
         _make_project(tmp_path)
         page = create_app(projects_dir=str(tmp_path)).test_client() \
             .get(f'/project/{PROJECT}/stats').get_data(as_text=True)
-        assert "g.backend + ' / ' + g.model" in page and '<th>用途</th>' in page
+        assert "(PROVIDER_LABELS[g.backend] || g.backend) + ' / ' + g.model" in page and '<th>用途</th>' in page
         assert '需多次呼叫' in page and '需重試或分割' not in page
 
 

@@ -214,8 +214,8 @@ inputs digest changes are redone).
 
 | setting | default | flag |
 |---|---|---|
-| rebuild model / effort | `claude-opus-5.5` / `high` | `--rebuild-model`, `--rebuild-effort` |
-| check model / effort | `gpt-6.2-sol` / `high` | `--check-model`, `--check-effort` |
+| rebuild provider / model / effort | `copilot` / `claude-opus-5.6` (`claude-opus-5.5` before 2.5.0) / `high` | `--rebuild-provider`, `--rebuild-model`, `--rebuild-effort` |
+| check provider / model / effort | `copilot` / `gpt-6.2-sol` / `high` | `--check-provider`, `--check-model`, `--check-effort` |
 | workers | 6 | `-w` |
 | call timeout | 900 s | `--timeout` |
 | page image dpi / figure dpi | 200 / 300 | `--dpi`, `--figure-dpi` |
@@ -224,12 +224,13 @@ inputs digest changes are redone).
 | title / author | from the PDF metadata, else the first page's rebuild | `--title`, `--author` |
 | word-difference list | on | `--no-diff-list` |
 
-Backend: `copilot-sdk` only (image input); both models must have `ModelInfo.images`. Models are
-validated like `select_model` (a model of the backend, an effort it takes).
+Providers: each role its own, one that takes images (2.5.0; only `copilot` so far); both models must have `ModelInfo.images`. A
+provider is part of a page's digest only when it is not `copilot`. Models are validated like
+`select_model` (a model of the provider, an effort it takes).
 
 ## 5. Calls, errors, records
 
-- Calls go through `CopilotSDK().complete` with `LLMRequest.images`; nothing new in the backend.
+- Calls go through the `complete` of the role's provider with `LLMRequest.images`; nothing new in the backend.
 - Errors: a rate limit pauses dispatch and waits (`RATE_LIMIT_WAIT_SECONDS`, as `runcontrol`); an
   expired login or unavailable backend stops the run (pages done are kept, exit 1); a transient
   error or timeout is retried with backoff within the page's budget (rebuild ≤ 2 tries + 1 gate
@@ -345,8 +346,8 @@ the last steps only.
   `project.convert`; a pause cancels the run (`cancel` event of `pipeline.run`) and a start
   resumes it from the page files, also after a server restart; an expired login or unavailable
   backend pauses with its message; progress over SSE. PyMuPDF and Docling run one at a time.
-- **Translation settings**: a first generate gives the project `copilot-sdk` with its default
-  model (the conversion needs that backend anyway; CLI too); create, start and generate take
+- **Translation settings**: a first generate gives the project `copilot` with its default
+  model, as every new project (CLI too); create, start and generate take
   another `translation` {backend, model, effort}; later generates keep the project's own.
 - API: `src/web/blueprints/conversion.py`, listed in CLAUDE.md.
 

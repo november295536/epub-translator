@@ -1,4 +1,4 @@
-"""Claude Code CLI backend: `claude -p <prompt> --model <alias>` plus LEAN_FLAGS."""
+"""The Claude provider, on the Claude Code CLI: `claude -p <prompt> --model <alias>` plus LEAN_FLAGS."""
 
 from __future__ import annotations
 
@@ -55,9 +55,9 @@ LEAN_FLAGS = ('--system-prompt', SYSTEM_PROMPT, '--tools', '', '--strict-mcp-con
 
 
 class ClaudeCLI(CLIBackend):
-    name = 'claude-cli'
+    name = 'claude'
+    label = 'Claude'
     default_model = 'sonnet'
-    auth_hint = AUTH_HINT
     # CLAUDECODE: set inside a Claude Code session; the CLI refuses to start
     # nested. CLAUDE_CODE_EFFORT_LEVEL: takes precedence over --effort, so a
     # value in the user's environment would replace the project's level
@@ -65,7 +65,7 @@ class ClaudeCLI(CLIBackend):
     # Plain-text output: no usage report, system prompt and turns flattened
     capabilities = Capabilities(
         separate_system=False, multi_turn=False, reports_usage=False,
-        sampling_params=False, suggested_concurrency=1,
+        sampling_params=False, suggested_concurrency=1, images=False,
     )
 
     def list_models(self) -> List[ModelInfo]:

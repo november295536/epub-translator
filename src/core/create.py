@@ -26,17 +26,18 @@ class Created:
     segments: list[Segment]
 
 
-def create_project(project_dir: str, epub_file: str) -> Created:
+def create_project(project_dir: str, epub_file: str, translation: dict | None = None) -> Created:
     """Write `project.json` and the project's own copy `source.epub` from
     `epub_file`, replacing a project already there (its `glossary.json` is
     kept, its failure logs removed, its event record set aside so the new
-    book's statistics start empty).
+    book's statistics start empty). `translation`: {backend, model, effort},
+    all optional; what is left out is the default provider's (Copilot).
 
     The copy is written as a temp file, parsed and segmented, and takes the
     place of `source.epub` only once `project.json` is saved: a failure
     leaves an existing project as it was and no copy behind. The caller
     keeps others out (web: project mutex + lock; PDF generate: the lock;
-    `init`: refuses an existing project). Raises EPUBError."""
+    `init`: refuses an existing project). Raises EPUBError, SettingError."""
     os.makedirs(project_dir, exist_ok=True)
     final = os.path.join(project_dir, SOURCE_FILE)
     tmp = f'{final}.{uuid.uuid4().hex}.tmp'
@@ -58,6 +59,7 @@ def create_project(project_dir: str, epub_file: str) -> Created:
             segments=segments,
             source_sha256=sha256_file(tmp),
             segmentation=segmenter.rules,
+            translation=translation or {},
         )
         os.replace(tmp, final)
     except BaseException:

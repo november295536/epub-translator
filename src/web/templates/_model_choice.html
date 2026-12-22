@@ -1,55 +1,45 @@
-{# The translation's model and effort; `choice` in the Alpine scope is a
-   translationChoice (static/models.js) #}
-{% macro translation_choice() %}
-<div class="field-model">
+{# Provider, model and reasoning effort, wherever a model is chosen. `choice`:
+   the Alpine expression of a modelChoice (static/models.js); `id`: prefix of
+   the ids; `disabled`: an Alpine expression #}
+{% macro model_choice(choice, id, legend, disabled='false') %}
+<fieldset class="field-model" :disabled="{{ disabled }}">
+    <legend>{{ legend }}</legend>
     <div class="field">
-        <label for="translation-model">翻譯模型</label>
-        <select id="translation-model" @change="choice.pick($event.target.value)">
-            <template x-for="g in choice.groups()" :key="g.label">
+        <label for="{{ id }}-provider">供應商</label>
+        <select id="{{ id }}-provider" @change="{{ choice }}.pickProvider($event.target.value)">
+            <template x-for="p in {{ choice }}.providers" :key="p.name">
+                <option :value="p.name" :disabled="!!p.reason" :selected="p.name === {{ choice }}.backend"
+                        x-text="p.label + (p.reason ? '（' + p.reason + '）' : '')"></option>
+            </template>
+        </select>
+    </div>
+    <div class="field field-model-name">
+        <label for="{{ id }}-model">模型</label>
+        <select id="{{ id }}-model" @change="{{ choice }}.pickModel($event.target.value)">
+            <template x-if="!{{ choice }}.info()"><option :value="{{ choice }}.model" selected x-text="{{ choice }}.model + '（目前不能用）'"></option></template>
+            <template x-for="g in {{ choice }}.groups()" :key="{{ choice }}.backend + g.label">
                 <optgroup :label="g.label">
-                    <template x-for="m in g.models" :key="m.key">
-                        <option :value="m.key" :selected="m.key === choice.key" x-text="m.label + '，' + m.description"></option>
+                    <template x-for="m in g.models" :key="m.alias">
+                        <option :value="m.alias" :selected="m.alias === {{ choice }}.model" x-text="m.label + '，' + m.description"></option>
                     </template>
                 </optgroup>
             </template>
         </select>
     </div>
     <div class="field">
-        <label for="translation-effort">推理強度</label>
-        <select id="translation-effort" :disabled="!choice.efforts().length" @change="choice.effort = $event.target.value">
-            <template x-if="!choice.efforts().length"><option value="">不可設定</option></template>
-            <template x-for="level in choice.efforts()" :key="level">
-                <option :value="level" :selected="level === choice.effort" x-text="level"></option>
+        <label for="{{ id }}-effort">推理強度</label>
+        <select id="{{ id }}-effort" :disabled="!{{ choice }}.efforts().length" @change="{{ choice }}.pickEffort($event.target.value)">
+            <template x-if="!{{ choice }}.efforts().length"><option value="">不可設定</option></template>
+            <template x-for="level in {{ choice }}.efforts()" :key="level">
+                <option :value="level" :selected="level === {{ choice }}.effort" x-text="level"></option>
             </template>
         </select>
     </div>
-</div>
+</fieldset>
 {% endmacro %}
 
-{# The models that rebuild and check the pages; `roles` in the Alpine scope
-   is a pageModels (static/models.js) #}
+{# The two models of a PDF page; `roles` in the Alpine scope is a pageModels #}
 {% macro page_model_choice() %}
-{% for role, label in [('rebuild', '重建頁面的模型'), ('check', '檢查頁面的模型')] %}
-<div class="field-model">
-    <div class="field"><label for="{{ role }}-model">{{ label }}</label>
-        <select id="{{ role }}-model" @change="roles.pick('{{ role }}', $event.target.value)">
-            <template x-if="!roles.model('{{ role }}')"><option :value="roles.settings.{{ role }}_model" selected x-text="roles.settings.{{ role }}_model + '（目前不能用）'"></option></template>
-            <template x-for="g in groupModels(roles.models)" :key="g.label">
-                <optgroup :label="g.label.split('：').pop()">
-                    <template x-for="m in g.models" :key="m.alias">
-                        <option :value="m.alias" :selected="m.alias === roles.settings.{{ role }}_model" x-text="m.label"></option>
-                    </template>
-                </optgroup>
-            </template>
-        </select></div>
-    <div class="field"><label for="{{ role }}-effort">推理強度</label>
-        <select id="{{ role }}-effort" :disabled="!roles.efforts('{{ role }}').length"
-                @change="roles.settings.{{ role }}_effort = $event.target.value">
-            <template x-if="!roles.efforts('{{ role }}').length"><option value="">不可設定</option></template>
-            <template x-for="level in roles.efforts('{{ role }}')" :key="level">
-                <option :value="level" :selected="level === roles.settings.{{ role }}_effort" x-text="level"></option>
-            </template>
-        </select></div>
-</div>
-{% endfor %}
+{{ model_choice('roles.rebuild', 'rebuild', '重建頁面的模型') }}
+{{ model_choice('roles.check', 'check', '檢查頁面的模型') }}
 {% endmacro %}

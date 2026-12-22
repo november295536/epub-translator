@@ -24,8 +24,8 @@ class FakeBackend:
     overcalls: List[LLMRequest] = []
 
     name = 'fake'
+    label = 'Fake'
     default_model = 'fake-model'
-    auth_hint = 'fake: sign in again'
     capabilities = Capabilities(
         separate_system=True, multi_turn=True, reports_usage=True,
         sampling_params=True, suggested_concurrency=4, images=True,

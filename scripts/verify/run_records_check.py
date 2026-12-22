@@ -54,7 +54,7 @@ from src.core.events import events_path  # noqa: E402
 from src.core import validation  # noqa: E402
 from src.core.stats import FIELDS, shape_problem  # noqa: E402
 from src.glossary.term_extractor import UNUSABLE_REPLY  # noqa: E402
-from src.llm import BACKENDS, KNOWN_LEVELS  # noqa: E402
+from src.llm import BACKENDS, KNOWN_LEVELS, OLD_NAMES  # noqa: E402
 
 ALLOWED_KEYS = FIELDS  # the fields src/core/stats.py knows the types of
 ENUMS = {
@@ -69,7 +69,7 @@ ENUMS = {
                'edited_before_call', 'edited_during_call', 'project_replaced'},
     'state': {'completed', 'stopped', 'failed', 'interrupted'},
     'effort': set(KNOWN_LEVELS),
-    'backend': set(BACKENDS) | {'fake'},
+    'backend': set(BACKENDS) | set(OLD_NAMES) | {'fake'},
 }
 # Issue and warning codes: the check's (src/core/validation.py), the
 # failure codes of the translation session and of term extraction
