@@ -6,6 +6,8 @@ import os
 from flask import Blueprint, render_template, jsonify, current_app
 
 from src.core.project import ProjectManager
+from src.pdf import project as pdf_project
+from src.web.conversion_tasks import project_kind
 from src.web.tasks import TaskManager
 
 
@@ -27,6 +29,11 @@ def get_all_projects() -> list[dict]:
 
         pm = ProjectManager(project_path)
         if not pm.exists():
+            if pdf_project.is_pdf_project(project_path):   # its EPUB is not generated yet
+                title, author = pdf_project.book_info(project_path)
+                kind = project_kind(name, project_path)
+                projects.append({'name': name, 'title': title, 'author': author, 'total': 0, 'translated': 0,
+                                 'reviewed': 0, 'percent': 0, 'status': kind['stage'], **kind})
             continue
 
         # A running task's project in memory (the file lags by the save window)
@@ -44,6 +51,7 @@ def get_all_projects() -> list[dict]:
             'reviewed': progress['reviewed'],
             'percent': progress['percent'],
             'status': _get_status(progress),
+            **project_kind(name, project_path),
         })
 
     return projects

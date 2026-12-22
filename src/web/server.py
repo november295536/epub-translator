@@ -11,7 +11,8 @@ from src.core import proclog
 from src.core.project import ProjectLockedError
 
 from src.web.blueprints import (
-    export_bp, glossary_bp, home_bp, projects_bp, review_bp, search_bp, stats_bp, translation_bp,
+    conversion_bp, export_bp, glossary_bp, home_bp, projects_bp, review_bp, search_bp, stats_bp,
+    translation_bp,
 )
 
 
@@ -47,6 +48,7 @@ def create_app(projects_dir: str | None = None) -> Flask:
                      '%H:%M:%S')
 
     # Register blueprints
+    app.register_blueprint(conversion_bp)
     app.register_blueprint(export_bp)
     app.register_blueprint(glossary_bp)
     app.register_blueprint(home_bp)

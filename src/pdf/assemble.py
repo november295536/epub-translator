@@ -33,14 +33,13 @@ from dataclasses import dataclass, field
 
 from lxml import etree
 
-from src.pdf.xhtml import PARSER
+from src.pdf.xhtml import LINK, PARSER
 
 EPUB_NS = 'http://www.idpf.org/2007/ops'
 EPUB_TYPE = f'{{{EPUB_NS}}}type'
 _NOTE = 'data-note'
 _PAGE = 'data-page'
 _HEADINGS = ('h1', 'h2', 'h3', 'h4')
-_LINK = re.compile(r'(https?://[^\s/?#]+[^\s]*|mailto:[^\s@]+@[^\s@]+)', re.I)
 
 
 @dataclass
@@ -159,7 +158,7 @@ def _page_elements(page: int, xhtml: str, problems: list, next_note: list) -> li
     _code_text(root)
     for a in list(root.iter('a')):
         href = a.get('href')
-        if href is not None and not _LINK.fullmatch(href):
+        if href is not None and not LINK.fullmatch(href):
             _unwrap(a)
     elements = [el for el in root]
     # Footnotes of this page: notes by their label, then markers outside notes

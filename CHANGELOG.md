@@ -4,6 +4,26 @@ Newest first. Each pull request that changes `src/`, `translate.py` or
 `requirements*.txt` raises `src.__version__` and adds its entry here (see
 "Releases" in CLAUDE.md).
 
+## 2.4.0
+
+- The PDF conversion in the web, server side (pull request 3 of 3 of
+  `plan/05-pdf2epub.md`): `POST /api/upload`, `/api/epub/metadata` and
+  `/api/projects` take a PDF (never replacing a project of the same name) and
+  start its conversion as a background task, one per project
+  (`src/web/conversion_tasks.py`); new blueprint
+  `/api/projects/<name>/conversion`: state, SSE stream, start / pause, models,
+  pages (image, figures, sanitised preview, edit, approve, redo with a note),
+  structure, generate (optionally starting the translation) and the EPUB.
+  `after: "translate"` (stored in `conversion/state.json`) generates and
+  translates by itself when the conversion completes, unless a page failed.
+- The project list and `GET /api/projects/<name>` include PDF projects without
+  an EPUB and say `kind`, `stage`, `locked` and `conversion`; a project whose
+  conversion runs cannot be deleted.
+- `pipeline.run` / `project.convert` take a `cancel` event and an `observe`
+  callback; a cancelled run (also one cut off by the process exiting) ends
+  with `CancelledError` and never assembles a book with pages missing.
+  PyMuPDF work and Docling runs are serialized within a process.
+
 ## 2.3.0
 
 - PDF book as a translation project (`src/pdf/project.py`, pull request 2 of 3

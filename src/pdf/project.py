@@ -36,6 +36,7 @@ from src.core import create as project_create
 from src.core.project import (ProjectLock, ProjectLockedError, ProjectManager, SegmentStatus,
                               project_mutex, sha256_file)
 from src.pdf import pipeline
+from src.pdf.pages import page_status
 from src.pdf.probe import open_pdf
 from src.pdf.settings import merge
 from src.pdf.workdir import WorkDir
@@ -47,6 +48,9 @@ STATE_FILE = 'state.json'
 BOOK_EPUB = 'book.epub'          # the last generated EPUB, in the conversion directory
 STAGES = ('converting', 'review', 'generated')
 STATE_VERSION = 1
+# What follows a completed conversion in the web: stop for the review, or
+# generate and translate at once (kept in state.json, so a resumed run knows)
+AFTER = ('review', 'translate')
 NOTE_MAX = 2000
 
 
@@ -112,7 +116,7 @@ def translation_refused(project_dir: str) -> str | None:
     Callers check it under the project lock (CLI start, web start and
     retranslate, review save/approve); also while this process changes the
     conversion (a generate replaces project.json; never blocks)."""
-    if _changing(project_dir):
+    if changing(project_dir):
         return 'PDF 轉換正在變更中，請稍候再試'
     current = stage(project_dir)
     if current is None or current == 'generated':
@@ -133,7 +137,7 @@ def _change_lock(project_dir: str) -> threading.Lock:
         return _changes.setdefault(key, threading.Lock())
 
 
-def _changing(project_dir: str) -> bool:
+def changing(project_dir: str) -> bool:
     """Whether a conversion change of the project runs in this process."""
     with _changes_guard:
         lock = _changes.get(os.path.realpath(project_dir))
@@ -193,14 +197,20 @@ class _Change:
         self.change.release()
 
 
-def create(pdf_path: str, project_dir: str, overrides: dict | None = None) -> None:
+def create(pdf_path: str, project_dir: str, overrides: dict | None = None,
+           after: str = 'review') -> None:
     """A new PDF project in stage `converting`: the PDF copied in, the
-    settings stored (validated first: SettingError leaves nothing). Raises
-    PdfProjectError when the directory already holds a project."""
+    settings stored (validated first: SettingError leaves nothing). `after`:
+    see AFTER. Raises PdfProjectError when the directory already holds a
+    project or the PDF needs a password."""
     if is_pdf_project(project_dir) or ProjectManager(project_dir).exists():
         raise PdfProjectError(f'專案已存在：{project_dir}')
     settings = merge(None, overrides or {})
-    open_pdf(pdf_path).close()   # not a PDF: raises before anything is written
+    doc = open_pdf(pdf_path)   # not a PDF: raises before anything is written
+    locked = doc.needs_pass
+    doc.close()
+    if locked:
+        raise PdfProjectError('PDF 有密碼保護，無法讀取')
     os.makedirs(project_dir, exist_ok=True)
     with ProjectLock(project_dir):
         work = work_dir(project_dir)
@@ -209,7 +219,7 @@ def create(pdf_path: str, project_dir: str, overrides: dict | None = None) -> No
         shutil.copyfile(pdf_path, tmp)
         os.replace(tmp, work.source_pdf)
         work.write_json('settings.json', settings)
-        _write_state(work, {'version': STATE_VERSION}, stage='converting', problems=[])
+        _write_state(work, {'version': STATE_VERSION}, stage='converting', problems=[], after=after)
 
 
 def same_pdf(project_dir: str, pdf_path: str) -> bool:
@@ -218,31 +228,49 @@ def same_pdf(project_dir: str, pdf_path: str) -> bool:
 
 def convert(project_dir: str, *, redo: set[int] | frozenset = frozenset(), note: str | None = None,
             overrides: dict | None = None, progress=lambda _msg: None, backend=None,
-            busy: Callable[[], bool] | None = None) -> pipeline.Result:
+            busy: Callable[[], bool] | None = None, cancel: threading.Event | None = None,
+            observe=lambda _event, _data: None, after: str | None = None) -> pipeline.Result:
     """Run the conversion (resume): pages missing, failed or stale, and the
     pages in `redo` (also edited/approved ones), whose rebuild gets `note`.
     The overrides are checked first (SettingError changes nothing); the
     stage is `converting` while the run goes on and becomes `review` only
     when it completes, so an interrupted run (new settings stored, pages
-    missing) cannot be generated. `busy`: see _Change. Raises
+    missing) cannot be generated. `busy`: see _Change; `cancel`, `observe`:
+    see pipeline.run. `after` (None: as stored) is stored; a run that leaves
+    a failed page sets it back to `review`: its text would be missing from
+    the translation, which then locks the page. Raises
     ConversionLockedError, ProjectLockedError, PdfProjectError (a page past
     the end, a note too long), SettingError, and what pipeline.run raises
     (pages done are kept)."""
-    if note is not None and len(note) > NOTE_MAX:
-        raise PdfProjectError(f'說明太長（最多 {NOTE_MAX} 字元）')
     change = _Change(project_dir, busy)
     with change as (work, state):
-        if redo:
-            count = page_count(work)
-            if count is not None and max(redo) > count:
-                raise PdfProjectError(f'頁碼超出範圍：這本 PDF 有 {count} 頁')
-        merge(work.read_json('settings.json'), overrides or {})   # raises SettingError
-        state = change.write_state(work, state, stage='converting')
+        _check_convert(work, redo, note, overrides)
+        state = change.write_state(work, state, stage='converting',
+                                   after=after or state.get('after') or 'review')
         notes = {p: note for p in redo} if note else None
         result = pipeline.run(work.source_pdf, work, out=work.file(BOOK_EPUB), redo=set(redo),
-                              overrides=overrides, progress=progress, backend=backend, notes=notes)
-        change.write_state(work, state, stage='review', problems=[list(p) for p in result.problems])
+                              overrides=overrides, progress=progress, backend=backend, notes=notes,
+                              cancel=cancel, observe=observe)
+        change.write_state(work, state, stage='review', problems=[list(p) for p in result.problems],
+                           after='review' if result.pages.get('failed') else state['after'])
         return result
+
+
+def _check_convert(work: WorkDir, redo, note: str | None, overrides: dict | None) -> None:
+    if note is not None and len(note) > NOTE_MAX:
+        raise PdfProjectError(f'說明太長（最多 {NOTE_MAX} 字元）')
+    count = page_count(work)
+    if redo and (min(redo) < 1 or (count is not None and max(redo) > count)):
+        raise PdfProjectError(f'頁碼超出範圍：這本 PDF 有 {count or "?"} 頁')
+    merge(work.read_json('settings.json'), overrides or {})   # raises SettingError
+
+
+def check_convert(project_dir: str, *, redo: set[int] | frozenset = frozenset(), note: str | None = None,
+                  overrides: dict | None = None, busy: Callable[[], bool] | None = None) -> None:
+    """Raise what `convert` with these arguments would refuse before it
+    starts (the web answers with it; the run itself goes on in a thread)."""
+    with _Change(project_dir, busy) as (work, _state):
+        _check_convert(work, redo, note, overrides)
 
 
 # The translation settings a regenerated project keeps (model set, brief set)
@@ -275,7 +303,8 @@ def generate(project_dir: str, progress=lambda _msg: None,
                 for name in KEPT_SETTINGS:
                     setattr(created.pm.data, name, getattr(kept, name))
                 created.pm.save()
-            _write_state(work, state, stage='generated', problems=[list(p) for p in result.problems])
+            _write_state(work, state, stage='generated', after='review',
+                         problems=[list(p) for p in result.problems])
         return result, created
 
 
@@ -384,9 +413,19 @@ def page_count(work: WorkDir) -> int | None:
     return probe['pages'] if probe else None
 
 
+def book_info(project_dir: str) -> tuple[str, str | None]:
+    """(title, author) of a PDF project before its EPUB exists: the
+    settings, else the PDF metadata, else the directory name / None."""
+    work = work_dir(project_dir)
+    settings = work.read_json('settings.json') or {}
+    meta = (work.read_json('probe.json') or {}).get('metadata') or {}
+    return (settings.get('title') or meta.get('title') or os.path.basename(os.path.normpath(project_dir)),
+            settings.get('author') or meta.get('author'))
+
+
 def status(project_dir: str) -> dict:
     """The conversion at a glance: stage, page counts by status (`missing`:
-    not converted yet), the disputed and failed pages, tokens and calls,
+    not converted yet), each page's status as the web shows it, the disputed and failed pages, tokens and calls,
     the structure's source, the problems of the last assembly, and whether
     translation started (the conversion is then locked)."""
     state = read_state(project_dir)
@@ -396,6 +435,7 @@ def status(project_dir: str) -> dict:
     first, last = settings.get('pages') or [1, count or 0]
     last = min(last, count or 0)
     counts: dict = {}
+    statuses: dict = {}
     lists: dict = {'disputed': [], 'failed': []}
     tokens_in = tokens_out = calls = 0
     structure = work.read_json('structure.json')
@@ -407,6 +447,7 @@ def status(project_dir: str) -> dict:
         record = work.read_page(p)
         st = record['status'] if record else 'missing'
         counts[st] = counts.get(st, 0) + 1
+        statuses[p] = page_status(record)
         if st in lists:
             lists[st].append(p)
         for c in (record or {}).get('calls') or []:
@@ -418,6 +459,7 @@ def status(project_dir: str) -> dict:
         'pages': count,
         'range': [first, last] if count else None,
         'counts': counts,
+        'statuses': statuses,
         'disputed': lists['disputed'],
         'failed': lists['failed'],
         'calls': calls,
@@ -426,6 +468,7 @@ def status(project_dir: str) -> dict:
         'structure': (structure or {}).get('source'),
         'entries': len((structure or {}).get('entries') or []),
         'problems': state.get('problems') or [],
+        'after': state.get('after') or 'review',
         'project': ProjectManager(project_dir).exists(),
         'translation_started': translation_started(project_dir),
     }

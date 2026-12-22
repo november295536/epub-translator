@@ -11,10 +11,13 @@ skipped with a warning in its record)."""
 
 from __future__ import annotations
 
+import importlib.util
 import logging
 import os
 import sys
+import threading
 
+from src.pdf.probe import MUPDF_LOCK, serialized
 from src.pdf.workdir import WorkDir, write_bytes
 
 logger = logging.getLogger(__name__)
@@ -23,8 +26,19 @@ logger = logging.getLogger(__name__)
 EXTRACT_VERSION = 2
 
 
+# Docling reads one book at a time (memory, and its PDF library is not
+# thread-safe)
+DOCLING_LOCK = threading.Lock()
+
+
 class ExtractError(Exception):
     """Docling is missing or failed."""
+
+
+def missing_requirements() -> list[str]:
+    """The packages of requirements-pdf.txt a conversion needs that are not
+    installed."""
+    return [name for name in ('pymupdf', 'docling') if importlib.util.find_spec(name) is None]
 
 
 def run_docling(pdf_path: str) -> dict:
@@ -49,6 +63,7 @@ def run_docling(pdf_path: str) -> dict:
     return result.document.export_to_dict()
 
 
+@serialized
 def render_png(page, dpi: int, gray: bool = True, clip=None) -> bytes:
     import pymupdf
     pix = page.get_pixmap(dpi=dpi, colorspace=pymupdf.csGRAY if gray else pymupdf.csRGB, clip=clip, alpha=False)
@@ -56,8 +71,10 @@ def render_png(page, dpi: int, gray: bool = True, clip=None) -> bytes:
 
 
 def render_pages(doc, work: WorkDir, dpi: int, progress=None) -> None:
-    for i, page in enumerate(doc, start=1):
-        write_bytes(work.page_png(i), render_png(page, dpi))
+    for i in range(1, doc.page_count + 1):
+        with MUPDF_LOCK:
+            png = render_png(doc[i - 1], dpi)
+        write_bytes(work.page_png(i), png)
         if progress and i % 50 == 0:
             progress(f'頁面圖片：{i}/{doc.page_count}')
 
@@ -127,6 +144,7 @@ def _painted_over(page, clip) -> bool:
     return False
 
 
+@serialized
 def save_figure(doc, figure: dict, work: WorkDir, figure_dpi: int) -> None:
     """Write the figure's image file; sets `file` and `source` (both None
     and `warning` set when the box has nothing on the page)."""
@@ -175,7 +193,8 @@ def extract(work: WorkDir, doc, settings: dict, pdf_sha256: str, *, docling_need
     if docling_needed:
         if progress:
             progress('Docling 讀取整份 PDF…')
-        work.write_json('docling.json', run_docling(work.source_pdf))
+        with DOCLING_LOCK:
+            work.write_json('docling.json', run_docling(work.source_pdf))
     if progress:
         progress('頁面圖片…')
     render_pages(doc, work, settings['dpi'], progress)
