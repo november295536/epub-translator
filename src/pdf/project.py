@@ -240,9 +240,12 @@ def convert(project_dir: str, *, redo: set[int] | frozenset = frozenset(), note:
     stage is `converting` while the run goes on and becomes `review` only
     when it completes, so an interrupted run (new settings stored, pages
     missing) cannot be generated. `busy`: see _Change; `cancel`, `observe`:
-    see pipeline.run. `after` (None: as stored) is stored; a run that leaves
-    a failed page sets it back to `review`: its text would be missing from
-    the translation, which then locks the page. `translation`: see
+    see pipeline.run. The redo pages with their note are kept in the state
+    until their page record is written, and taken up by the next run when
+    this one is interrupted. `after` (None: as stored) is stored, but a redo
+    sets it to `review` (a person is looking at pages), as does a run that
+    leaves a failed page: its text would be missing from the translation,
+    which then locks the page. `translation`: see
     _translation_data, kept in the state for the next generate. Raises
     ConversionLockedError, ProjectLockedError, PdfProjectError (a page past
     the end, a note too long), SettingError, and what pipeline.run raises
@@ -253,13 +256,19 @@ def convert(project_dir: str, *, redo: set[int] | frozenset = frozenset(), note:
         chosen = state.get('translation')
         if translation:
             chosen = _choice(_translation_data(project_dir, chosen, translation))
-        state = change.write_state(work, state, stage='converting', translation=chosen,
-                                   after=after or state.get('after') or 'review')
-        notes = {p: note for p in redo} if note else None
-        result = pipeline.run(work.source_pdf, work, out=work.file(BOOK_EPUB), redo=set(redo),
-                              overrides=overrides, progress=progress, backend=backend, notes=notes,
-                              cancel=cancel, observe=observe)
-        change.write_state(work, state, stage='review', problems=[list(p) for p in result.problems],
+        waiting = {**(state.get('redo') or {}), **{str(p): note for p in sorted(redo)}}
+        state = change.write_state(work, state, stage='converting', translation=chosen, redo=dict(waiting),
+                                   after='review' if redo else after or state.get('after') or 'review')
+
+        def seen(event: str, data: dict) -> None:   # `page`: one at a time (run_pages' lock)
+            if event == 'page' and str(data['n']) in waiting:
+                del waiting[str(data['n'])]
+                change.write_state(work, state, redo=dict(waiting))
+            observe(event, data)
+        result = pipeline.run(work.source_pdf, work, out=work.file(BOOK_EPUB), redo=set(map(int, waiting)),
+                              overrides=overrides, progress=progress, backend=backend,
+                              notes={int(p): n for p, n in waiting.items() if n}, cancel=cancel, observe=seen)
+        change.write_state(work, state, stage='review', problems=[list(p) for p in result.problems], redo={},
                            after='review' if result.pages.get('failed') else state['after'])
         return result
 
@@ -378,9 +387,9 @@ def edit_page(project_dir: str, page: int, xhtml: str,
     with change as (work, state), change.mutex:
         record = _record(work, page)
         record.update(status='edited', xhtml=xhtml)
-        work.write_page(page, record)
+        _settle(work, state, page, record)
         if state['stage'] == 'generated':
-            _write_state(work, state, stage='review')
+            _write_state(work, read_state(project_dir), stage='review')
         return record
 
 
@@ -389,13 +398,22 @@ def approve_page(project_dir: str, page: int, busy: Callable[[], bool] | None = 
     runs unless redone by name). A page without XHTML (failed) cannot be
     approved: redo or edit it. Returns the page record."""
     change = _Change(project_dir, busy)
-    with change as (work, _state), change.mutex:
+    with change as (work, state), change.mutex:
         record = _record(work, page)
         if record.get('status') == 'failed' and not (record.get('xhtml') or '').strip():
             raise PdfProjectError(f'第 {page} 頁沒有內容可核可：請重做或編輯')
         record['status'] = 'approved'
-        work.write_page(page, record)
+        _settle(work, state, page, record)
         return record
+
+
+def _settle(work: WorkDir, state: dict, page: int, record: dict) -> None:
+    """Write a page a person decided on: a redo that failed is history, and
+    one still waiting (an interrupted run) must not overwrite it."""
+    record['issues'] = [i for i in record.get('issues') or [] if i.get('kind') != 'redo_failed']
+    work.write_page(page, record)
+    if str(page) in (state.get('redo') or {}):
+        _write_state(work, state, redo={p: n for p, n in state['redo'].items() if p != str(page)})
 
 
 def _record(work: WorkDir, page: int) -> dict:
@@ -511,6 +529,7 @@ def status(project_dir: str) -> dict:
         'statuses': statuses,
         'disputed': lists['disputed'],
         'failed': lists['failed'],
+        'redo': sorted(int(p) for p in state.get('redo') or {}),   # asked for, not done yet
         'calls': calls,
         'tokens_in': tokens_in,
         'tokens_out': tokens_out,

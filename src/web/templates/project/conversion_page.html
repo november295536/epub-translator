@@ -19,18 +19,15 @@
     <p class="panel-line" x-show="p.locked" x-cloak>已經開始翻譯，頁面鎖定，只能看。</p>
     <p class="panel-line" x-show="running() && !p.locked" x-cloak
        x-text="redoing ? '正在重做這一頁，完成後會自動更新。' : '轉換進行中，結束或暫停之後才能改這一頁。'"></p>
-    <div class="notice" role="alert" x-show="error" x-cloak>
-        <b x-text="error"></b>
-        <ul class="problems" x-show="problems.length"><template x-for="(problem, i) in problems" :key="i"><li x-text="shapeText(problem)"></li></template></ul>
-    </div>
-    <template x-if="flagged() && !redoing">
+    <p class="panel-line" x-show="p.redo_waiting && !running() && !p.locked" x-cloak>這一頁等著重做：在「所有頁面」按「繼續轉換」就會進行；在這裡修改或核准則會取消重做。</p>
+    <template x-if="(flagged() || redoFailed()) && !redoing">
         <div class="notice">
             <ul class="reasons"><template x-for="(reason, i) in reasons()" :key="i">
                 <li><b x-text="reason.title"></b><span x-text="reason.detail"></span></li></template></ul>
             <p x-show="p.status === 'failed' && !p.locked">生成的書裡會少掉這一頁的文字。請重做，或在「編輯」裡自己補上；開始翻譯後就不能再改。</p>
         </div>
     </template>
-    <template x-if="p.fixed && p.issues.length && !flagged()">
+    <template x-if="p.fixed && p.issues.length && !flagged() && !redoFailed()">
         <details class="more"><summary x-text="'檢查時發現 ' + p.issues.length + ' 處不同，模型已經改好'"></summary>
             <ul class="reasons"><template x-for="(reason, i) in reasons()" :key="i">
                 <li><b x-text="reason.title"></b><span x-text="reason.detail"></span></li></template></ul></details>
@@ -65,13 +62,17 @@
 
     <template x-if="!p.locked">
         <div class="page-actions">
+            <div class="notice" role="alert" x-show="error" x-cloak>
+                <b x-text="error"></b>
+                <ul class="problems" x-show="problems.length"><template x-for="(problem, i) in problems" :key="i"><li x-text="shapeText(problem)"></li></template></ul>
+            </div>
             <label for="note">重做這一頁</label>
             <input id="note" type="text" maxlength="2000" x-model="note" :disabled="running()" placeholder="給模型的提醒，例如：數字要照原頁抄">
             <button class="btn btn-outline" @click="redo()" :disabled="busy || running()">重做</button>
             <button class="btn btn-primary" x-show="view === 'edit' || dirty()" @click="save()" :disabled="busy || running() || !dirty()"
                     x-text="busy ? '儲存中…' : '儲存修改'"></button>
-            <button class="btn btn-primary" x-show="view === 'read' && !dirty() && p.xhtml" @click="approve()" :disabled="busy || running() || p.status === 'approved'"
-                    x-text="p.status === 'approved' ? '已核准' : '這樣沒問題，核准'"></button>
+            <button class="btn btn-primary" x-show="view === 'read' && !dirty() && p.xhtml" @click="approve()" :disabled="busy || running() || (p.status === 'approved' && !redoFailed())"
+                    x-text="p.status === 'approved' && !redoFailed() ? '已核准' : '這樣沒問題，核准'"></button>
         </div>
     </template>
 </div>

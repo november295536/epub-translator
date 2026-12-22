@@ -1687,6 +1687,17 @@ class TestRetranslateOutcome:
         seg = _load(project_with_translations)['ch1_seg0003']
         assert (seg.status, seg.model) == (SegmentStatus.TRANSLATED, 'sonnet')
 
+    def test_retranslation_counts_as_an_edit(self, client, project_with_translations):
+        """A running task's result for the text before it is then dropped."""
+        url = f'/api/projects/{PROJECT_NAME}/segments/ch1_seg0002/retranslate'
+        before = _load(project_with_translations)['ch1_seg0002'].revision
+        with use_fake_backend(FakeBackend([TransientError('exit 1')] * 4)):
+            assert client.post(url).status_code == 500
+        assert _load(project_with_translations)['ch1_seg0002'].revision == before
+        with use_fake_backend(FakeBackend(['<p k="1">新譯文</p>'])):
+            assert client.post(url).status_code == 200
+        assert _load(project_with_translations)['ch1_seg0002'].revision == before + 1
+
     def test_rate_limit(self, client, project_with_translations):
         with use_fake_backend(FakeBackend([RateLimitError("You've hit your limit")])):
             response = client.post(
@@ -4141,14 +4152,13 @@ class TestReviewIssues:
         assert all(f'id="seg-{s}"' in html for s in ('ch1_seg0001', 'ch1_seg0002', 'ch1_seg0003'))
         assert f'href="/project/{PROJECT_NAME}/review/chapter/ch1?issues=1"' in html
         html = client.get(f'/project/{PROJECT_NAME}/review').get_data(as_text=True)
-        assert 'id="seg-' not in html  # the index lists chapters only
-        assert '從章節清單選一章開始審閱。' in html
+        assert 'id="seg-ch1_seg0002"' in html  # the index opens a chapter
 
     def test_no_segment_with_issues(self, client):
         html = client.get(f'/project/{PROJECT_NAME}/review?issues=1').get_data(as_text=True)
         assert 'id="seg-' not in html
         assert '沒有有問題的段落。' in html
-        assert '<span class="link-count" id="issue-count">0</span>' in html
+        assert '<span class="link-count is-zero" id="issue-count">0</span>' in html
 
     def test_badge_and_details(self, client, project_with_translations):
         self._issues(project_with_translations, ('glossary', 'failed'))

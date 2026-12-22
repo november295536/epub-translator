@@ -44,3 +44,21 @@ function translationChoice(backends, current) {
         },
     };
 }
+
+// The models that rebuild and check the pages of a PDF: `models` as in GET
+// /api/conversion/models, `current` the settings with rebuild_model, ...
+function pageModels(models, { rebuild_model, rebuild_effort, check_model, check_effort }) {
+    return {
+        models: models.map(m => ({ ...m, backend: 'copilot-sdk' })),
+        settings: { rebuild_model, rebuild_effort, check_model, check_effort },
+
+        model(role) { return this.models.find(m => m.alias === this.settings[role + '_model']); },
+        efforts(role) { return this.model(role) ? this.model(role).efforts : []; },
+        pick(role, alias) {
+            this.settings[role + '_model'] = alias;
+            this.settings[role + '_effort'] = effortFor(this.model(role), this.settings[role + '_effort']);
+        },
+        // whether anything differs from the settings `other`
+        changed(other) { return Object.keys(this.settings).some(key => this.settings[key] !== other[key]); },
+    };
+}

@@ -153,6 +153,7 @@ def conversion_data(project_name: str, project_dir: str) -> dict:
         'page_count': info['pages'],   # of the PDF; null before the first run read it
         'pages': [{'n': n, 'status': status} for n, status in info['statuses'].items()],
         'counts': status_counts(info),
+        'redo': info['redo'],   # asked for in a run that was interrupted (or still going on)
         # why the pages that wait for the user do (the texts of their page files)
         'flagged': [{'n': n, 'status': status, **_reasons(work.read_page(n) or {})}
                     for n, status in info['statuses'].items() if status in FLAGGED],
@@ -287,6 +288,7 @@ def _page_data(project_name: str, project_dir: str, n: int) -> dict:
         'note': record.get('note'),
         'task': conversions.view(project_dir),
         'flagged': flagged,
+        'redo_waiting': n in info['redo'],
         'prev_flagged': max((p for p in flagged if p < n), default=None),
         'next_flagged': min((p for p in flagged if p > n), default=None),
         'pages': info['pages'],
@@ -412,7 +414,7 @@ def conversion_page(project_name: str):
     project_dir = _project_dir(project_name)
     return views.conversion_page('project/conversion.html', project_name, project_dir,
                                  data=conversion_data(project_name, project_dir),
-                                 model_labels={m.alias: m.label for m in CopilotSDK().list_models()},
+                                 page_models=models_data()['models'],
                                  translation_backends=available_backends())
 
 

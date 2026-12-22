@@ -126,7 +126,7 @@ def conversion_info(project_name: str, project_dir: str) -> dict | None:
         return None
     task = conversions.view(project_dir)
     pages = kind['conversion']['pages']
-    left = max(pages - kind['conversion']['done'], len(task['todo']))
+    left = max(pages - kind['conversion']['done'], len(task['todo']), kind['conversion']['redo'])
     return {'stage': kind['stage'], 'locked': kind['locked'], 'flagged': kind['conversion']['flagged'],
             'pages': pages, 'done': pages - left, 'state': task['state'], 'error': task['error']}
 

@@ -46,12 +46,23 @@ def get_pm(project_name: str) -> ProjectManager:
 
 @review_bp.route('/project/<project_name>/review')
 def index(project_name: str):
-    """Show review index with chapter list; with ?issues=1, every segment
-    that has issues."""
+    """Show the chapter to go on with; with ?issues=1, every segment of the
+    book that has issues."""
     pm = get_pm(project_name)
-    issues_only = _issues_only()
-    return _render(pm, project_name, segments=with_issues(pm.data.segments) if issues_only else None,
-                   issues_only=issues_only)
+    if _issues_only():
+        return _render(pm, project_name, segments=with_issues(pm.data.segments), issues_only=True)
+    chapter_id = next_chapter(views.chapters(pm))
+    return _render(pm, project_name, segments=pm.get_segments_by_chapter(chapter_id) if chapter_id else [],
+                   issues_only=False, current_chapter=chapter_id)
+
+
+def next_chapter(chapters: list[dict]) -> str | None:
+    """The first chapter with issues, else the first not fully approved,
+    else the first."""
+    found = (next((c for c in chapters if c['issues']), None)
+             or next((c for c in chapters if c['reviewed'] < c['total'] - c['passthrough']), None)
+             or next(iter(chapters), None))
+    return found and found['chapter_id']
 
 
 @review_bp.route('/project/<project_name>/review/chapter/<chapter_id>')
@@ -259,9 +270,11 @@ def retranslate_segment(project_name: str, segment_id: str):
                 segment_result(events, segment_id, outcome, 'dropped', 'edited_during_call')
                 end = {'state': 'completed', 'dropped': 1}
                 return jsonify({'error': '段落已在翻譯期間被編輯，未套用新譯文'}), 409
+            failed = outcome.status == SegmentStatus.FAILED
+            if not failed:   # as an edit: an older result of a running task is dropped
+                current.revision += 1
             pm.save()
             segment_result(events, segment_id, outcome)
-            failed = outcome.status == SegmentStatus.FAILED
             end = {'state': 'completed', 'translated': int(not failed), 'failed': int(failed)}
             record_failure_log(_log_dir(pm), segment_id, outcome)
             # the stored issues: a failure keeps the old text and status

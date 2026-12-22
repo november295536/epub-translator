@@ -2,12 +2,17 @@
 {% set base = '/project/' ~ project_name ~ '/review' %}
 {% set status_labels = {'pending': '還沒翻譯', 'translated': '已翻譯', 'reviewed': '已通過', 'failed': '翻譯失敗'} %}
 
+{% macro preview_frame(seg, title) %}
+<iframe class="preview-frame" sandbox="allow-same-origin" title="{{ title }}" x-ref="preview" x-show="view === 'preview'" x-cloak
+        data-css="{{ url_for('static', filename='style.css') }}"{% if seg.segment_type == 'code' %} data-code{% endif %}></iframe>
+{% endmacro %}
+
 {% block content %}
 <div class="review">
     <nav class="chapter-nav" aria-label="章節">
         <a href="{{ base }}?issues=1" class="chapter-link"{% if issues_only and not current_chapter %} aria-current="page"{% endif %}>
             <span>所有有問題的段落</span>
-            <span class="link-count" id="issue-count">{{ counts.issues }}</span>
+            <span class="link-count{% if not counts.issues %} is-zero{% endif %}" id="issue-count">{{ counts.issues }}</span>
         </a>
         <h3>章節</h3>
         <ul>
@@ -41,14 +46,8 @@
             </div>
         </div>
     {% else %}
-        <div class="page-head">
-            <div>
-                <h2>審閱譯文</h2>
-                <p class="muted">{{ counts.total }} 段裡有 {{ counts.reviewed }} 段已通過，{{ counts.issues }} 段有問題</p>
-            </div>
-        </div>
-        <p>{% if counts.issues %}先看有問題的段落，或從章節清單選一章開始審閱。{% else %}請從章節清單選一章開始審閱。{% endif %}</p>
-        {% if counts.issues %}<p><a class="btn btn-primary" href="{{ base }}?issues=1">看有問題的 {{ counts.issues }} 段</a></p>{% endif %}
+        <h2>審閱譯文</h2>
+        <p>請從章節清單選一章開始審閱。</p>
     {% endif %}
 
     {% for seg in segments or [] %}
@@ -69,26 +68,26 @@
                 <div class="original" x-data="{ view: 'text' }">
                     <div class="views" role="group" aria-label="原文的顯示方式">
                         <button type="button" :aria-pressed="view === 'text'" @click="view = 'text'">原文</button>
-                        <button type="button" :aria-pressed="view === 'preview'" @click="view = 'preview'">預覽</button>
+                        <button type="button" :aria-pressed="view === 'preview'" @click="view = 'preview'; showPreview($refs.preview, $refs.{{ 'text' if seg.segment_type == 'code' else 'source' }}.textContent)">預覽</button>
                         <button type="button" :aria-pressed="view === 'html'" @click="view = 'html'">HTML</button>
                     </div>
-                    <div class="book-text original-text{% if seg.segment_type == 'code' %} is-code{% endif %}" lang="en" x-show="view === 'text'">{{ seg.text }}</div>
-                    <div class="book-text html-preview" lang="en" x-show="view === 'preview'" x-cloak>{{ seg.html|safe }}</div>
-                    <pre class="html-source" x-show="view === 'html'" x-cloak><code>{{ seg.html }}</code></pre>
+                    <div class="book-text original-text{% if seg.segment_type == 'code' %} is-code{% endif %}" lang="en" x-ref="text" x-show="view === 'text'">{{ seg.text }}</div>
+                    {{ preview_frame(seg, '原文預覽') }}
+                    <pre class="html-source" x-show="view === 'html'" x-cloak><code x-ref="source">{{ seg.html }}</code></pre>
                 </div>
                 {% if seg.passthrough %}
                 <p class="passthrough-note muted">沒有註解的程式碼，不需翻譯：不送模型，匯出時在每種格式都原樣保留（雙語版只出現一次）。</p>
                 {% else %}
-                <div class="translation" x-data="{ view: 'edit', html: '' }">
+                <div class="translation" x-data="{ view: 'edit' }">
                     <div class="views" role="group" aria-label="譯文的顯示方式">
                         <button type="button" :aria-pressed="view === 'edit'" @click="view = 'edit'">譯文</button>
-                        <button type="button" :aria-pressed="view === 'preview'" @click="html = $refs.text.value; view = 'preview'">預覽</button>
+                        <button type="button" :aria-pressed="view === 'preview'" @click="view = 'preview'; showPreview($refs.preview, $refs.text.value)">預覽</button>
                     </div>
                     {# the newline after the tag is dropped by the parser: one the text starts with is kept #}
                     <textarea class="translation-input" rows="3" autocomplete="off" x-show="view === 'edit'" x-ref="text"
                               data-id="{{ seg.segment_id }}" aria-label="{{ seg.segment_id }} 的譯文">
 {{ seg.translated_text }}</textarea>
-                    <div class="book-text html-preview" x-show="view === 'preview'" x-html="html" x-cloak></div>
+                    {{ preview_frame(seg, '譯文預覽') }}
                     <div class="segment-actions">
                         <p class="save-state" role="status"></p>
                         <button type="button" class="btn btn-quiet btn-retranslate" onclick="retranslateSegment('{{ seg.segment_id }}')">重新翻譯</button>

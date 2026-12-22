@@ -39,6 +39,8 @@ def create_app(projects_dir: str | None = None) -> Flask:
             'projects'
         )
 
+    # absolute: Flask resolves a relative path of a file to send against its own directory
+    projects_dir = os.path.abspath(projects_dir)
     app.config['PROJECTS_DIR'] = projects_dir
 
     # Configure logging for all src.* modules: the terminal, and the

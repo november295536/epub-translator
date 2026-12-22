@@ -597,3 +597,54 @@ def test_generate_checks_again_before_replacing_the_project(converted, monkeypat
     with pytest.raises(ProjectLockedError, match='翻譯中'):
         pp.generate(converted, busy=lambda: bool(busy))
     assert pp.stage(converted) == 'generated'
+
+
+# --- pull request 3 review, round 1 -------------------------------------------------------
+
+def _interrupted_redo(project, pages, note, done=()):
+    """A redo cancelled once the pages in `done` are written."""
+    import threading
+    from src.llm import CancelledError
+    cancel, written = threading.Event(), []
+
+    def answer(request):
+        if pf.page_of(request) not in done:
+            raise CancelledError('cancelled')
+        return pf.responder()(request)
+
+    def observe(event, data):
+        if event == 'page':
+            written.append(data['n'])
+    with pytest.raises(CancelledError):
+        pp.convert(project, redo=set(pages), note=note, backend=FakeBackend(responder=answer),
+                   overrides={'workers': 1}, cancel=cancel, observe=observe)
+    assert written == list(done)
+
+
+def test_an_interrupted_redo_is_taken_up_with_its_note(converted):
+    _interrupted_redo(converted, {1, 3}, 'Mind the table.', done=(1,))
+    assert pp.read_state(converted)['redo'] == {'3': 'Mind the table.'}
+    fake = FakeBackend(responder=pf.responder())
+    pp.convert(converted, backend=fake)
+    prompts = [r.messages[0].content for r in fake.requests if pf.kind_of(r) == 'rebuild']
+    assert [pf.page_of(r) for r in fake.requests if pf.kind_of(r) == 'rebuild'] == [3]
+    assert 'Mind the table.' in prompts[0]
+    assert pp.read_state(converted)['redo'] == {} and pp.status(converted)['redo'] == []
+
+
+def test_a_page_decided_on_is_not_redone_later(converted):
+    _interrupted_redo(converted, {2, 3}, None)
+    assert pp.status(converted)['redo'] == [2, 3]
+    pp.edit_page(converted, 2, '<p>Mine.</p>')
+    pp.approve_page(converted, 3)
+    fake = FakeBackend(responder=pf.responder())
+    pp.convert(converted, backend=fake)
+    assert fake.requests == [] and pp.work_dir(converted).read_page(2)['xhtml'] == '<p>Mine.</p>'
+
+
+def test_a_failed_redo_is_history_once_the_page_is_approved(converted):
+    pp.approve_page(converted, 1)
+    pp.convert(converted, redo={1}, backend=FakeBackend(responder=pf.responder(rebuilt={1: '<div>no</div>'})))
+    record = pp.work_dir(converted).read_page(1)
+    assert record['status'] == 'approved' and [i['kind'] for i in record['issues']] == ['redo_failed']
+    assert pp.approve_page(converted, 1)['issues'] == []

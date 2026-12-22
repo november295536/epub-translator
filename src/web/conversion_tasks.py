@@ -221,6 +221,7 @@ def project_kind(project_name: str, project_dir: str) -> dict:
             'pages': len(info['statuses']),
             'done': len(info['statuses']) - counts.get('pending', 0),
             'counts': counts,
+            'redo': len(info['redo']),
             'flagged': len(info['disputed']) + len(info['failed']),
         },
     }

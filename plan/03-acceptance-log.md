@@ -8542,7 +8542,7 @@ REAL calls.
   translation starts, that page cannot be redone.
 - A standalone `pdf2epub --work` pointed at a project's `conversion/` bypasses the project's
   stage and lock.
-- A redo interrupted before its page is written, or one whose rebuild fails, loses its note.
+- A redo whose rebuild fails loses its note.
 - A password-protected PDF is accepted at creation and fails at conversion.
 - A `--pages` range outside the PDF is stored before it is refused; run `pdf convert` again
   with a valid `--pages`.

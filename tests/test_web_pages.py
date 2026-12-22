@@ -317,7 +317,7 @@ const act = {
             readOnly: textarea.readOnly, disabled: part['.btn-approve'].disabled,
             issues: part['.segment-issues'].children.map(li => [li.className, li.children[0].textContent, li.children[1]]),
             issuesHidden: part['.segment-issues'].hidden, notice: !part['.glossary-notice'].hidden,
-            count: String(count.textContent), rail: detail.textContent, railClass: rail.className,
+            count: String(count.textContent), countClass: count.className, rail: detail.textContent, railClass: rail.className,
             chapter: chapter.textContent, chapterHidden: chapter.hidden,
             location: window.location.href, confirms: confirms.length});
     },
@@ -513,6 +513,50 @@ def test_issues_and_counts(review):
     assert less['chapterHidden'] and less['rail'] == '1 段待看'
     assert (none['rail'], none['railClass']) == ('沒有待看的段落', 'step is-now')
     assert kept == {**none, 'notice': False}
+
+
+def test_text_put_back_during_a_save_is_saved_again(review):
+    """A -> B, the save of B in flight, back to A: the server gets B, so the
+    text on screen is not saved yet, though it is the one stored before."""
+    left, prevented, waiting, again, done = review(
+        ('type', 'B'), 'timers', ('type', 'OLD'), 'leave', 'link', 'look',
+        ('answer', [200, OK]), 'look', ('answer', [200, OK]), 'look')
+    assert left == {'warned': True} and prevented == {'prevented': True}
+    assert waiting['unsaved'] and waiting['location'] == 'here'
+    assert [s[1]['text'] for s in again['sent']] == ['OLD']
+    assert not done['unsaved'] and done['location'] == 'there'
+
+
+def test_no_issues_left_is_not_an_alert(review):
+    none, some = review(('show', {'issue_count': 0}), 'look', ('show', {'issue_count': 2}), 'look')
+    assert (none['countClass'], some['countClass']) == ('link-count is-zero', 'link-count')
+
+
+def test_previews_run_no_script(web):
+    """Book markup is shown in a sandboxed frame, never in the page."""
+    pm = _change(web, *['translated'] * 3)
+    pm.data.segments[0].html = '<p>x<img src="n" onerror="steal()"/></p>'
+    pm.data.segments[1].segment_type = 'code'
+    pm.save()
+    html = _html(web, '/review/chapter/c1')
+    assert '<img src="n"' not in html and 'x-html' not in html
+    frames = re.findall(r'<iframe [^>]*>', html, re.DOTALL)
+    assert len(frames) == 4 and all('sandbox="allow-same-origin"' in f for f in frames)
+    assert [' data-code' in f for f in frames] == [False, False, True, True]  # shown as text
+
+
+@pytest.mark.parametrize('statuses, issues, chapter', [
+    (('translated', 'translated', 'translated'), (2,), 'c2'),
+    (('reviewed', 'reviewed', 'translated'), (), 'c2'),
+    (('reviewed', 'translated', 'translated'), (), 'c1'),
+    (('reviewed',) * 3, (), 'c1'),
+])
+def test_review_opens_the_chapter_to_go_on_with(web, statuses, issues, chapter):
+    _change(web, *statuses, issues=issues)
+    html = _html(web, '/review')
+    assert re.findall(r'id="seg-(c\d)_', html)[0] == chapter
+    assert len(set(re.findall(r'id="seg-(c\d)_', html))) == 1
+    assert f'review/chapter/{chapter}" class="chapter-link" aria-current="page"' in html
 
 
 def test_review_page_markup(web):

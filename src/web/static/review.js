@@ -18,6 +18,7 @@ function makeEditor(textarea) {
         id: textarea.dataset.id,
         textarea,
         stored: textarea.value,
+        sending: null,  // the text of the save or approval in flight
         refused: null,  // the text the structural check refused: not sent again
         saveFailed: false,  // the message beside the segment is about a save
         timer: null,
@@ -26,7 +27,8 @@ function makeEditor(textarea) {
 }
 
 function isUnsaved(editor) {
-    return editor.textarea.value !== editor.stored;
+    const text = editor.textarea.value;
+    return text !== editor.stored || (editor.sending !== null && editor.sending !== text);
 }
 
 function segmentPart(editor, selector) {
@@ -76,6 +78,7 @@ function showIssueCount(count, chapterId) {
     const change = count - Number(total.textContent);
     if (!change) return;
     total.textContent = count;
+    total.className = count ? 'link-count' : 'link-count is-zero';
     const step = document.querySelector('[data-step="review"]');
     if (step) {
         step.className = `step is-${count ? 'alert' : 'now'}`;
@@ -91,9 +94,24 @@ function showIssueCount(count, chapterId) {
     }
 }
 
+// Show a segment's text as the book would: in a frame without scripts, as
+// it is markup of the book or a model. Code is shown as it is.
+function showPreview(frame, text) {
+    const code = 'code' in frame.dataset;
+    const escaped = () => text.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+    frame.onload = () => {
+        const fit = () => { frame.style.height = `${frame.contentDocument.body.offsetHeight}px`; };
+        fit();
+        new ResizeObserver(fit).observe(frame.contentDocument.body);
+    };
+    frame.srcdoc = `<!DOCTYPE html><link rel="stylesheet" href="${frame.dataset.css}">`
+        + `<body class="book-text html-preview">${code ? `<pre>${escaped()}</pre>` : text}</body>`;
+}
+
 // POST to a segment; resolves to {ok, status, data}, status 0 when the
 // server cannot be reached
 async function postSegment(editor, action, body, leaving = false) {
+    editor.sending = 'text' in body ? body.text : null;
     try {
         const res = await fetch(`/api/projects/${projectName}/segments/${editor.id}${action}`, {
             method: 'POST',
@@ -105,6 +123,8 @@ async function postSegment(editor, action, body, leaving = false) {
         return { ok: res.ok && data.status === 'ok', status: res.status, data };
     } catch (e) {
         return { ok: false, status: 0, data: {} };
+    } finally {
+        editor.sending = null;
     }
 }
 

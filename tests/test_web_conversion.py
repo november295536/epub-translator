@@ -158,7 +158,7 @@ def test_upload_create_convert_review_generate_translate(client, tmp_path, proje
     # not generated: in the list and in the project data all the same
     listed, = client.get('/api/projects').get_json()
     assert (listed['kind'], listed['stage'], listed['title']) == ('pdf', 'review', 'Another Title')
-    assert listed['conversion'] == {'state': 'completed', 'pages': 5, 'done': 5, 'counts': {'ok': 5}, 'flagged': 0}
+    assert listed['conversion'] == {'state': 'completed', 'pages': 5, 'done': 5, 'counts': {'ok': 5}, 'redo': 0, 'flagged': 0}
     assert client.get('/api/projects/book').get_json()['stage'] == 'review'
 
     with _echo():
@@ -459,3 +459,29 @@ def test_models(client, converted):
 def test_no_book_text_in_the_event_record(client, converted):
     events = open(os.path.join(converted, 'conversion', 'events.jsonl'), encoding='utf-8').read()
     assert 'run_end' in events and 'Sample' not in events and 'Chapter' not in events
+
+
+# --- pull request review, round 1 ---------------------------------------------------------
+
+def test_a_redo_never_leads_to_an_automatic_translation(client, tmp_path, project, backend):
+    fake = backend(HeldBackend({3}))
+    _create(client, tmp_path, after='translate')
+    assert fake.held.wait(WAIT)
+    client.post(f'{API}/pause')
+    _ended(project)
+    backend(FakeBackend(responder=pf.responder()))
+    assert client.post(f'{API}/pages/1/redo', json={}).status_code == 200
+    assert _ended(project)['state'] == 'completed'
+    data = client.get(API).get_json()
+    assert (data['stage'], data['after']) == ('review', 'review')
+    assert TaskManager().get_task('book') is None
+
+
+def test_exported_book_with_a_relative_projects_directory(tmp_path, monkeypatch, client):
+    """`translate.py review` passes one; Flask resolves it elsewhere."""
+    output = tmp_path / 'projects' / 'book' / 'output'
+    output.mkdir(parents=True)
+    (output / 'book.epub').write_bytes(b'x')
+    monkeypatch.chdir(tmp_path)
+    relative = create_app(projects_dir='projects').test_client()
+    assert relative.get('/api/projects/book/download/book.epub').data == b'x'

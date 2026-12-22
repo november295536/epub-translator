@@ -129,6 +129,22 @@ def test_after_translate_opens_on_the_translation(client, tmp_path, project):
     assert client.get('/project/book').headers['Location'].startswith('/project/book/review')
 
 
+def test_an_interrupted_redo_is_said(client, backend, converted):
+    fake = backend(HeldBackend({2}))
+    client.post(f'{API}/pages/2/redo', json={'note': 'N'})
+    assert fake.held.wait(WAIT)
+    client.post(f'{API}/pause')
+    _ended(converted)
+    assert client.get(API).get_json()['redo'] == [2]
+    assert client.get(f'{API}/pages/2').get_json()['redo_waiting'] is True
+    assert _card(client)[1] == '轉換還沒完成，4 / 5 頁'
+
+
+def test_conversion_page_lists_the_models_that_take_images(client, converted):
+    models = _data(_html(client), 'pageModelList')
+    assert models and all(m['images'] for m in models)
+
+
 # --- the pages -----------------------------------------------------------------------
 
 def test_page_review_and_structure_pages(client, converted):
@@ -172,7 +188,7 @@ const input = JSON.parse(require('fs').readFileSync(0, 'utf8'));
 const listeners = {};
 global.window = {addEventListener: (name, fn) => { listeners[name] = fn; }, location: {href: 'here', reload() { this.href = 'reloaded'; }}};
 global.document = {querySelector: () => null};
-global.modelLabels = {};
+global.alert = () => {};
 const sources = [];
 global.EventSource = class {
     constructor(url) { this.on = {}; this.closed = false; sources.push(this); }
@@ -259,15 +275,16 @@ def test_a_difference_is_marked_only_where_it_is_certain(script):
 
 
 CONVERSION = {
-    'stage': 'converting', 'locked': False, 'epub_ready': False, 'after': 'review', 'problems': [], 'flagged': [],
+    'stage': 'converting', 'locked': False, 'redo': [], 'epub_ready': False, 'after': 'review', 'problems': [], 'flagged': [],
     'task': {'state': 'running', 'ending': False, 'error': None, 'resume_in': None, 'step': 'pages',
              'message': None, 'todo': [2, 3]},
     'pages': [{'n': 1, 'status': 'ok'}, {'n': 2, 'status': 'pending'}, {'n': 3, 'status': 'pending'}],
-    'structure': {'kind': 'outline', 'headings': 2}, 'settings': {},
+    'structure': {'kind': 'outline', 'headings': 2},
+    'settings': {'rebuild_model': 'm', 'rebuild_effort': 'low', 'check_model': 'gone', 'check_effort': 'low'},
     'translation': {'backend': 'copilot-sdk', 'model': 'm', 'effort': 'low'}}
 MODELS = [{'name': 'copilot-sdk', 'models': [{'alias': 'm', 'label': 'M', 'description': '',
                                               'efforts': ['low', 'high']}]}]
-START = "const c = h.component(h.conversionPage('/api', '/project/book', h.input.data, h.input.models)); c.init();"
+START = "const c = h.component(h.conversionPage('/api', '/project/book', h.input.data, h.input.models, h.input.models[0].models)); c.init();"
 
 
 def test_progress_follows_the_stream(script):
@@ -296,6 +313,42 @@ def test_start_opens_the_stream_again(script):
         return [before, h.sources.length, c.running(), h.sent];''', data=idle, models=MODELS,
         replies=[[200, {'task': CONVERSION['task']}]])
     assert out == [[0, '還有頁面要轉換'], 1, True, [['POST', '/api/start', {}]]]
+
+
+def test_a_page_opened_before_the_pages_are_known_fills_up(script):
+    early = {**CONVERSION, 'pages': [], 'structure': {'kind': None, 'headings': 0},
+             'task': {**CONVERSION['task'], 'step': None, 'todo': []}}
+    known = {**CONVERSION, 'structure': {'kind': None, 'headings': 0}}
+    out = script(START + '''
+        const source = h.sources[0];
+        source.send('step', {step: 'pages', message: null, todo: [1, 2, 3]});
+        const seen = [c.headline(), c.percent()];
+        source.send('page', {n: 1, status: 'ok'});
+        seen.push(c.percent());
+        await h.settle();
+        return [...seen, c.headline(), c.percent(), h.sent.length];''', data=early, models=MODELS,
+        replies=[[200, known], [200, CONVERSION]])   # read again: an event came in between
+    assert out == ['正在轉換頁面', 0, 0, '正在轉換，完成 1 頁，共 3 頁', 33, 2]
+
+
+def test_a_snapshot_of_another_stage_loads_the_page_again(script):
+    ended = {**CONVERSION, 'stage': 'review', 'task': {**CONVERSION['task'], 'state': 'completed', 'todo': []}}
+    code = START + "h.sources[0].send('snapshot', h.input.snapshot); return window.location.href;"
+    assert script(code, data=CONVERSION, models=MODELS, snapshot=ended) == 'reloaded'
+    assert script(code, data=CONVERSION, models=MODELS, snapshot=CONVERSION) == 'here'
+
+
+def test_another_model_goes_with_the_next_start(script):
+    stopped = {**CONVERSION, 'task': {**CONVERSION['task'], 'state': 'paused', 'error': 'E', 'todo': []}}
+    out = script(START + '''
+        const seen = [c.canChangeModels(), c.modelsChanged(), !!c.roles.model('check')];
+        c.roles.pick('check', 'm');
+        seen.push(c.modelsChanged());
+        await c.start();
+        return [...seen, h.sent[0][2], c.canChangeModels(), c.modelsChanged()];''', data=stopped, models=MODELS,
+        replies=[[200, {'task': CONVERSION['task']}]])
+    settings = {'rebuild_model': 'm', 'rebuild_effort': 'low', 'check_model': 'm', 'check_effort': 'low'}
+    assert out == [True, False, False, True, {'settings': settings}, False, False]
 
 
 def test_generate_warns_of_failed_pages_and_sends_the_model(script):
@@ -350,6 +403,15 @@ def test_redo_shows_the_page_once_it_is_done(script):
         [200, {**REVIEW, 'status': 'ok', 'xhtml': '<p>new</p>'}]])
     assert out == ['重做中', True, '重做中', '通過', '<p>new</p>', True, False,
                    [['POST', '/api/pages/2/redo', {'note': 'watch the digits'}], ['GET', '/api/pages/2', None]]]
+
+
+def test_a_failed_redo_is_shown_on_an_approved_page(script):
+    issues = [pf.ISSUE_2, {'kind': 'redo_failed', 'found': '', 'expected': '', 'where': 'rebuild calls failed'}]
+    code = REVIEW_START + "return [c.redoFailed(), c.reasons().map(r => [r.title, r.detail])];"
+    assert script(code, data={**REVIEW, 'status': 'approved', 'issues': issues}) == [
+        True, [['重做沒有成功，保留了原本的內容', '模型沒有回應']]]
+    assert script(code, data={**REVIEW, 'status': 'approved', 'issues': issues[:1]})[0] is False
+    assert len(script(code, data={**REVIEW, 'issues': issues})[1]) == 2   # a disputed page: every reason
 
 
 def test_redo_asks_before_an_unsaved_edit_is_given_up(script):

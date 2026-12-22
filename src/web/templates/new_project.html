@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 
-{% from "_translation_choice.html" import translation_choice %}
+{% from "_model_choice.html" import page_model_choice, translation_choice %}
 
 {% block title %}新增一本書 - 書籍翻譯{% endblock %}
 {% block page_class %}page-narrow{% endblock %}
@@ -91,28 +91,7 @@
                         <details class="more">
                             <summary>轉換設定</summary>
                             <p class="muted">預設值已經是效果最好的組合，通常不用改。</p>
-                            {% for role, label in [('rebuild', '重建頁面的模型'), ('check', '檢查頁面的模型')] %}
-                            <div class="field-model">
-                                <div class="field"><label for="{{ role }}-model">{{ label }}</label>
-                                    <select id="{{ role }}-model" @change="pickModel('{{ role }}', $event.target.value)">
-                                        <template x-for="g in groupModels(models)" :key="g.label">
-                                            <optgroup :label="g.label.split('：').pop()">
-                                                <template x-for="m in g.models" :key="m.alias">
-                                                    <option :value="m.alias" :selected="m.alias === settings.{{ role }}_model" x-text="m.label"></option>
-                                                </template>
-                                            </optgroup>
-                                        </template>
-                                    </select></div>
-                                <div class="field"><label for="{{ role }}-effort">推理強度</label>
-                                    <select id="{{ role }}-effort" :disabled="!efforts('{{ role }}').length"
-                                            @change="settings.{{ role }}_effort = $event.target.value">
-                                        <template x-if="!efforts('{{ role }}').length"><option value="">不可設定</option></template>
-                                        <template x-for="level in efforts('{{ role }}')" :key="level">
-                                            <option :value="level" :selected="level === settings.{{ role }}_effort" x-text="level"></option>
-                                        </template>
-                                    </select></div>
-                            </div>
-                            {% endfor %}
+                            {{ page_model_choice() }}
                             <div class="field-row">
                                 <div class="field"><label for="pages">頁面範圍</label>
                                     <input id="pages" type="text" x-model="settings.pages" :placeholder="'全部（1-' + book.pages + '）'"></div>
@@ -154,7 +133,7 @@ function newBook() {
         projectName: '',
         after: 'review',
         choice: translationChoice({{ translation_backends|tojson }}, {{ translation_default|tojson }}),
-        models: [],  // that can convert pages
+        roles: null,  // the models that convert pages (a pageModels)
         workersMax: 20,
         settings: {},
 
@@ -199,22 +178,9 @@ function newBook() {
             const res = await fetch('/api/conversion/models');
             if (!res.ok) throw new Error('無法讀取轉換用的模型');
             const data = await res.json();
-            const { rebuild_model, rebuild_effort, check_model, check_effort, workers } = data.defaults;
-            this.models = data.models.map(m => ({ ...m, backend: 'copilot-sdk' }));
+            this.roles = pageModels(data.models, data.defaults);
             this.workersMax = data.workers_max;
-            this.settings = { rebuild_model, rebuild_effort, check_model, check_effort, workers,
-                              pages: '', toc_pages: '' };
-        },
-
-        efforts(role) {
-            const model = this.models.find(m => m.alias === this.settings[role + '_model']);
-            return model ? model.efforts : [];
-        },
-
-        pickModel(role, alias) {
-            this.settings[role + '_model'] = alias;
-            this.settings[role + '_effort'] = effortFor(this.models.find(m => m.alias === alias),
-                                                        this.settings[role + '_effort']);
+            this.settings = { workers: data.defaults.workers, pages: '', toc_pages: '' };
         },
 
         submitLabel() {
@@ -225,13 +191,13 @@ function newBook() {
         // The body of the request that makes the project
         request() {
             if (this.book.kind === 'epub') return { epub_path: this.book.path };
-            const { pages, toc_pages, workers, ...settings } = this.settings;
+            const { pages, toc_pages, workers } = this.settings;
             return {
                 epub_path: this.book.path,
                 project_name: this.projectName,
                 after: this.after,
                 // an empty field is the default
-                settings: { ...settings, title: this.title, author: this.author, workers: workers || null,
+                settings: { ...this.roles.settings, title: this.title, author: this.author, workers: workers || null,
                             pages: pages.trim() || null, toc_pages: toc_pages.trim() || null },
                 ...(this.after === 'translate' ? { translation: this.choice.value() } : {}),
             };

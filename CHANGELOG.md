@@ -19,7 +19,18 @@ Newest first. Each pull request that changes `src/`, `translate.py` or
   generating the EPUB with or without starting the translation. Read-only once
   the translation started.
 - The review saves edits by itself and has one button to approve; a text the
-  server refuses stays in the editor with the reason.
+  server refuses stays in the editor with the reason. It opens the first chapter
+  with issues, else the first not fully approved. Previews of book markup are
+  shown in a sandboxed frame without scripts. A successful retranslation of one
+  segment counts as an edit: an older result of a running task is dropped.
+- A redo that was interrupted (pause, login, Ctrl-C) is taken up with its note by
+  the next conversion run, web and CLI, unless the page was edited or approved in
+  between (`redo` in `conversion/state.json`). A redo never starts the
+  translation by itself. A failed redo is also shown on an edited or approved
+  page. While nothing runs, the rebuild and check models can be changed on the
+  conversion page.
+- `translate.py review`: exported books can be downloaded when it is started with
+  the default (relative) projects directory.
 - The translation page shows the progress of every chapter and opens its event
   stream again after a lost connection (an exception prevented that before).
 - The PDF conversion in the web, server side (pull request 3 of 3 of

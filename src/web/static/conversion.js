@@ -8,7 +8,7 @@ const ISSUE_TITLES = {
     text: '文字和原頁不同', code: '程式碼和原頁不同', missing: '少了內容', extra: '多了內容',
     structure: '排版結構和原頁不同', format: '格式和原頁不同', check_failed: '檢查沒有完成',
     fix_rejected: '模型的修正沒有採用', fix_failed: '模型沒有完成修正',
-    redo_failed: '重做沒有成功，保留原本的結果',
+    redo_failed: '重做沒有成功，保留了原本的內容',
 };
 
 // The messages of the format check (src/pdf/xhtml.py, shape_problems) and
@@ -43,7 +43,8 @@ function explainIssue(issue) {
     const digits = text => (text || '').replace(/\D/g, '');
     if (kind === 'text' && found && expected && digits(found) !== digits(expected)) title = '數字和原頁不同';
     let detail = '';
-    if (kind === 'fix_rejected') detail = (where || '').split('; ').map(explainShape).join('；');
+    if (kind === 'redo_failed') detail = explainError(where);
+    else if (kind === 'fix_rejected') detail = (where || '').split('; ').map(explainShape).join('；');
     else if (found && expected) detail = `原頁「${expected}」，轉換結果「${found}」`;
     else if (expected) detail = `原頁有「${expected}」`;
     else if (found) detail = `轉換結果多了「${found}」`;
@@ -51,12 +52,18 @@ function explainIssue(issue) {
     return { title, detail };
 }
 
+// Why no rebuild was made (a page record's `error`, src/pdf/pages.py)
+function explainError(error) {
+    return { 'rebuild calls failed': '模型沒有回應', 'no rebuild passed the shape gate': '模型的回覆不符合格式' }[error]
+        || error || '';
+}
+
 // Why a page waits: [{title, detail}] ({status, issues, gate_problems, error})
 function pageReasons(page) {
     if (page.status === 'failed') {
         const why = (page.gate_problems || []).map(explainShape).join('；');
         return [{ title: '這一頁沒有轉換成功',
-                  detail: why || (page.error === 'rebuild calls failed' ? '模型沒有回應' : page.error || '') }];
+                  detail: why || explainError(page.error) }];
     }
     return (page.issues || []).map(explainIssue);
 }
@@ -118,7 +125,7 @@ const STRUCTURE_SOURCES = { outline: '取自 PDF 書籤', contents: '取自目�
 const FILTERS = { all: '全部', flagged: '有疑問', person: '你看過', blank: '空白頁' };
 const FILTER_STATUSES = { flagged: ['disputed', 'failed'], person: ['edited', 'approved'], blank: ['blank'] };
 
-function conversionPage(base, projectUrl, data, translation) {
+function conversionPage(base, projectUrl, data, translation, models) {
     return {
         c: data,          // as GET .../conversion
         filter: 'all',
@@ -127,8 +134,11 @@ function conversionPage(base, projectUrl, data, translation) {
         waitUntil: 0,     // end of a rate-limit wait
         startTranslation: true,
         choice: translationChoice(translation, data.translation),
+        roles: pageModels(models, data.settings || {}),
         source: null,
         refreshTimer: null,
+        refreshing: false,
+        again: false,     // something happened during a refresh: its answer may be older
 
         init() {
             this.setTask(this.c.task);
@@ -140,10 +150,17 @@ function conversionPage(base, projectUrl, data, translation) {
         follow() {
             if (this.source) this.source.close();
             this.source = followConversion(base, {
-                snapshot: d => { this.c = d; this.setTask(d.task); },
-                step: d => { Object.assign(this.c.task, d); this.waitUntil = 0; },
+                snapshot: d => this.take(d),
+                step: d => {
+                    this.again = true;
+                    Object.assign(this.c.task, d);
+                    this.waitUntil = 0;
+                    // what the steps before it found out
+                    if (this.c.stage !== 'converting' || !this.c.pages.length || !this.c.structure.kind) this.refresh();
+                },
                 page: d => this.pageDone(d),
                 state: d => {
+                    this.again = true;
                     this.setTask(d);
                     if (d.state === 'completed') window.location.reload();  // the next step, also in the header
                     else if (!this.running()) this.refresh();
@@ -152,18 +169,28 @@ function conversionPage(base, projectUrl, data, translation) {
             });
         },
 
+        // The state as the server has it. The header and the panels of
+        // another stage were not rendered: load the page again.
+        take(fresh) {
+            if (fresh.stage !== data.stage || fresh.locked !== data.locked) window.location.reload();
+            this.c = fresh;
+            this.setTask(fresh.task);
+        },
+
         setTask(task) {
             this.c.task = task;
             this.waitUntil = task.resume_in ? Date.now() + task.resume_in * 1000 : 0;
         },
 
         pageDone({ n, status }) {
+            this.again = true;
             this.waitUntil = 0;
             this.c.task.todo = this.c.task.todo.filter(p => p !== n);
+            this.c.redo = this.c.redo.filter(p => p !== n);
             const page = this.c.pages.find(p => p.n === n);
             if (page) page.status = status;
             this.c.flagged = this.c.flagged.filter(p => p.n !== n);
-            setStep('conversion', 'now', `${this.c.pages.length - this.left()} / ${this.c.pages.length} 頁`);
+            if (this.c.pages.length) setStep('conversion', 'now', `${this.c.pages.length - this.left()} / ${this.c.pages.length} 頁`);
             // its reasons come with the next reading
             if (FILTER_STATUSES.flagged.includes(status) && !this.refreshTimer) {
                 this.refreshTimer = setTimeout(() => this.refresh(), 2000);
@@ -173,13 +200,17 @@ function conversionPage(base, projectUrl, data, translation) {
         async refresh() {
             clearTimeout(this.refreshTimer);
             this.refreshTimer = null;
+            if (this.refreshing) return;  // it reads again (`again`)
+            this.refreshing = true;
             try {
-                const fresh = await conversionRequest(base);
-                this.c = fresh;
-                this.setTask(fresh.task);
+                do {
+                    this.again = false;
+                    this.take(await conversionRequest(base));
+                } while (this.again);
             } catch (e) {
                 this.error = e.message;
             }
+            this.refreshing = false;
         },
 
         // One request at a time; its refusal is shown
@@ -197,10 +228,16 @@ function conversionPage(base, projectUrl, data, translation) {
 
         start() {
             return this.run(async () => {
-                this.setTask((await conversionRequest(base + '/start', 'POST', {})).task);
+                const body = this.modelsChanged() ? { settings: { ...this.roles.settings } } : {};
+                this.setTask((await conversionRequest(base + '/start', 'POST', body)).task);
+                Object.assign(this.c.settings, body.settings);
                 this.follow();
             });
         },
+
+        // The models can change while nothing runs (e.g. one became unavailable)
+        canChangeModels() { return !this.running() && !this.c.locked; },
+        modelsChanged() { return this.roles.changed(this.c.settings); },
 
         pause() {
             return this.run(async () => {
@@ -220,7 +257,10 @@ function conversionPage(base, projectUrl, data, translation) {
                     if (done.translation) window.location.href = projectUrl + '/translation';
                     else window.location.reload();
                 } catch (e) {
-                    if (e.data && e.data.stage) await this.refresh();  // generated; only the start was refused
+                    if (e.data && e.data.stage) {  // generated; only the start was refused
+                        alert(e.message);
+                        window.location.reload();
+                    }
                     throw e;
                 }
             });
@@ -230,7 +270,7 @@ function conversionPage(base, projectUrl, data, translation) {
 
         left() {
             const pages = new Set(this.c.pages.filter(p => p.status === 'pending').map(p => p.n));
-            this.c.task.todo.forEach(n => pages.add(n));
+            [...this.c.task.todo, ...this.c.redo].forEach(n => pages.add(n));
             return pages.size;
         },
 
@@ -241,7 +281,7 @@ function conversionPage(base, projectUrl, data, translation) {
 
         percent() {
             const total = this.c.pages.length;
-            return total ? Math.floor((total - this.left()) / total * 100) : 0;
+            return total ? Math.max(0, Math.floor((total - this.left()) / total * 100)) : 0;
         },
 
         headline() {
@@ -249,8 +289,8 @@ function conversionPage(base, projectUrl, data, translation) {
             if (locked) return '已經開始翻譯';
             if (task.ending) return '正在暫停…';
             if (task.state === 'running') {
-                if (task.step === 'pages' && task.todo.length && !this.count('pending')) return `正在重做 ${task.todo.length} 頁`;
-                if (task.step === 'pages') return `正在轉換，完成 ${pages.length - this.left()} 頁，共 ${pages.length} 頁`;
+                if (task.step === 'pages' && pages.length && task.todo.length && !this.count('pending')) return `正在重做 ${task.todo.length} 頁`;
+                if (task.step === 'pages' && pages.length) return `正在轉換，完成 ${pages.length - this.left()} 頁，共 ${pages.length} 頁`;
                 return STEP_TEXT[task.step] || '準備開始';
             }
             if (task.state === 'failed') return '轉換出錯了';
@@ -289,19 +329,20 @@ function conversionPage(base, projectUrl, data, translation) {
         },
 
         cellClass(page) {
-            return { [`is-${page.status}`]: true, 'is-todo': this.c.task.todo.includes(page.n),
+            return { [`is-${page.status}`]: true, 'is-todo': this.c.task.todo.includes(page.n) || this.c.redo.includes(page.n),
                      'is-dim': this.filter !== 'all' && !FILTER_STATUSES[this.filter].includes(page.status) };
         },
 
         cellName(page) {
             const redo = page.status !== 'pending' && this.c.task.todo.includes(page.n);
-            return `第 ${page.n} 頁，${redo ? '重做中' : PAGE_STATUS[page.status]}`;
+            const waiting = !redo && this.c.redo.includes(page.n);
+            return `第 ${page.n} 頁，${redo ? '重做中' : waiting ? '等著重做' : PAGE_STATUS[page.status]}`;
         },
 
-        // (modelLabels: defined by the page)
         modelText(role) {
             const { [role + '_model']: model, [role + '_effort']: effort } = this.c.settings;
-            return (modelLabels[model] || model) + (effort ? '，' + effort : '');
+            const known = models.find(m => m.alias === model);
+            return (known ? known.label : model) + (effort ? '，' + effort : '');
         },
 
         structureText() {
@@ -394,7 +435,12 @@ function pageReview(base, pageUrl, overviewUrl, data) {
         readOnly() { return this.p.locked || this.running(); },
         statusText() { return this.redoing ? '重做中' : PAGE_STATUS[this.p.status]; },
         flagged() { return ['disputed', 'failed'].includes(this.p.status); },
-        reasons() { return pageReasons(this.p); },
+        // Kept (edited, approved) but its last redo failed
+        redoFailed() { return !this.flagged() && this.p.issues.some(i => i.kind === 'redo_failed'); },
+        reasons() {
+            return pageReasons(this.redoFailed()
+                ? { issues: this.p.issues.filter(i => i.kind === 'redo_failed').slice(-1) } : this.p);
+        },
         shapeText(problem) { return explainShape(problem); },
 
         position() {
