@@ -195,6 +195,7 @@ class TestCallRecords:
         assert (c['kind'], c['attempt'], c['outcome'], c['segment']) == ('request', 1, 'accepted', 's1')
         assert (c['backend'], c['model'], c['effort'], c['timeout']) == ('fake', 'fake-model', 'low', 60)
         assert (c['tokens_in'], c['tokens_out']) == (120, 30)
+        assert 'cache_read' not in c and 'cache_write' not in c  # not reported
         assert c['chars_out'] == len('<p k="1">你好。</p>') and c['chars_in'] > 0
         assert c['seconds'] >= 0 and 'issues' not in c
 
@@ -508,6 +509,34 @@ class TestSummary:
         assert (r1['run'], r1['duration'], r1['state'], r1['pauses']) == ('r1', 300.0, 'completed', 1)
         assert (r1['translated'], r1['failed'], r1['calls'], r1['workers']) == (2, 1, 4, 2)
         assert r2['state'] == 'unfinished' and r2['end'] is None and r1['error'] is None
+
+    def test_cache(self):
+        calls = [_call('s1', 1, tokens_in=100, tokens_out=1, cache_read=0, cache_write=90),
+                 _call('s2', 1, tokens_in=100, tokens_out=1, cache_read=70, cache_write=20),
+                 _call('s3', 1, tokens_in=50, tokens_out=1),  # a record before 2.7.0
+                 _call('s4', 1, model='m2', tokens_in=50, tokens_out=1),
+                 _call('s5', 1, model='m3', tokens_in=50, tokens_out=1, cache_read=0)]
+        s = summarize(calls)
+        m1, m2, m3 = s['models']
+        parts = ('tokens_in', 'cache_read', 'cache_write', 'uncached', 'calls_with_cache')
+        assert [m1[k] for k in parts] == [250, 70, 110, 20, 2]
+        assert [m2[k] for k in parts] == [50, None, None, None, 0]
+        assert [m3[k] for k in parts] == [50, 0, None, 50, 1]
+        text = [x.strip() for x in text_report({**s, 'exists': True}) if '快取' in x]
+        assert text == ['輸入的快取：讀到 70，寫入 110，一般 20（2 次呼叫有回報）',
+                        '輸入的快取：沒有紀錄',
+                        '輸入的快取：讀到 0，寫入 未回報，一般 50（1 次呼叫有回報）']
+
+    def test_cache_reaches_the_record_not_the_project_file(self, tmp_path):
+        path = _make_project(tmp_path, n=1)
+        with use_fake_backend(FakeBackend([_reply('<p k="1">好</p>', Usage(9, 2, 0, 7))])):
+            result = CliRunner().invoke(translate.cli, ['start', '-p', path])
+        assert result.exit_code == 0, result.output
+        [c] = _of(_records(path), 'call')
+        assert (c['tokens_in'], c['cache_read'], c['cache_write']) == (9, 0, 7)
+        with open(os.path.join(path, 'project.json'), encoding='utf-8') as f:
+            [seg] = json.load(f)['segments']
+        assert seg['usage'] == {'input_tokens': 9, 'output_tokens': 2}
 
     def test_filters(self):
         assert [r['run'] for r in summarize(SAMPLE, run='r2')['runs']] == ['r2']
@@ -836,6 +865,10 @@ RICH_SUMMARY = {'records': 12,
              'tokens_in': None,
              'tokens_out': None,
              'calls_with_tokens': 0,
+             'cache_read': None,
+             'cache_write': None,
+             'uncached': None,
+             'calls_with_cache': 0,
              'segments': 1,
              'first_attempt': 0,
              'more_calls': 0,
@@ -858,6 +891,10 @@ RICH_SUMMARY = {'records': 12,
              'tokens_in': 0,
              'tokens_out': 7,
              'calls_with_tokens': 1,
+             'cache_read': None,
+             'cache_write': None,
+             'uncached': None,
+             'calls_with_cache': 0,
              'segments': 1,
              'first_attempt': 0,
              'more_calls': 1,
@@ -905,6 +942,7 @@ RICH_TEXT = ('事件紀錄：12 筆\n'
  '    回覆被退回的原因：tag_count 1\n'
  '    回覆耗時（2 次有回覆的呼叫）：中位數 2.0 秒，p90 4.0 秒\n'
  '    tokens：輸入 0，輸出 7（1 次呼叫有回報）\n'
+ '    輸入的快取：沒有紀錄\n'
  '\n'
  '問題代碼（依次數）：\n'
  '  回覆被退回：tag_count 1\n'

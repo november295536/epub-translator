@@ -432,5 +432,9 @@ def _usage(usages: list) -> Optional[Usage]:
     """The tokens of the session's model calls, summed; None when it reported none."""
     if not usages:
         return None
+    def cached(field):  # part of input_tokens
+        values = [v for v in (getattr(u, field, None) for u in usages) if v is not None]
+        return sum(values) if values else None
     return Usage(sum(u.input_tokens or 0 for u in usages),
-                 sum(u.output_tokens or 0 for u in usages))
+                 sum(u.output_tokens or 0 for u in usages),
+                 cached('cache_read_tokens'), cached('cache_write_tokens'))

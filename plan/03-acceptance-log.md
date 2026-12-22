@@ -8670,3 +8670,15 @@ REAL calls, Claude subscription login, no API key.
 
 Known limits: an outage longer than the retries of a segment marks it failed (retry later), as with
 Copilot; `ANTHROPIC_BASE_URL` and `ANTHROPIC_DEFAULT_*_MODEL` of the user's shell apply.
+
+## Prompt cache in the statistics (2.7.0)
+
+REAL calls. A generated book of 4 segments with each provider, `translate.py stats`:
+
+| Provider / model | Input | Read | Written | Uncached |
+|---|---|---|---|---|
+| copilot / gpt-6.2-sol | 7060 | 0 | 7048 | 12 |
+| claude / sonnet | 11784 | 0 | 11776 | 8 |
+
+One short call each on Copilot: `grok-4.7` reported 1408 of 1551 tokens read; `gemini-4-neon` and
+`claude-opus-5.6` reported 0 and 0; `gemini-4-carbon` timed out after 60 s (not measured).

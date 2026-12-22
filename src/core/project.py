@@ -575,7 +575,9 @@ class ProjectManager:
             seg.status = SegmentStatus.TRANSLATED
             seg.translated_at = time.strftime('%Y-%m-%d %H:%M:%S')
             seg.model = outcome.model
-            seg.usage = asdict(outcome.usage) if outcome.usage else None
+            seg.usage = ({'input_tokens': outcome.usage.input_tokens,
+                          'output_tokens': outcome.usage.output_tokens}
+                         if outcome.usage else None)
             return True
 
     def _changeable(self, segment_id: str) -> SegmentState:

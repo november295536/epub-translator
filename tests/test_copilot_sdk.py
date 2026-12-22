@@ -275,6 +275,17 @@ class TestComplete:
         client._respond = two_calls
         usage = CopilotSDK().complete(_req(), threading.Event()).usage
         assert (usage.input_tokens, usage.output_tokens) == (9, 3)
+        assert usage.cache_read is None and usage.cache_write is None  # not reported is not 0
+
+        async def cached(session, prompt):
+            session.emit(_event('assistant.usage', input_tokens=9, output_tokens=1,
+                                cache_read_tokens=0, cache_write_tokens=6))
+            session.emit(_event('assistant.usage', input_tokens=9, output_tokens=1,
+                                cache_read_tokens=5, cache_write_tokens=None))
+            return _event('assistant.message', content='X')
+        client._respond = cached
+        usage = CopilotSDK().complete(_req(), threading.Event()).usage
+        assert (usage.input_tokens, usage.cache_read, usage.cache_write) == (18, 5, 6)
         client._respond = none
         response = CopilotSDK().complete(_req(), threading.Event())
         assert response.text == '' and response.usage is None
