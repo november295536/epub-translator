@@ -8608,3 +8608,17 @@ a benchmark.
 - Defaults: PDF rebuild `claude-opus-5.6` high, check `gpt-6.2-sol` high (unchanged). The
   translation default `gpt-6.2-sol` is the user's choice, not a result of this comparison.
 - Copilot session folders: 439 before, 439 after.
+
+## Providers and models (2.5.0)
+
+Final code of the PR, REAL calls where models are named.
+
+- Copies of ten existing projects (six `claude-cli`, four `copilot-sdk`): each loads with its
+  provider under the new name and its stored model unchanged; three validated, one exported.
+- A PDF project converted with 2.4.0 (13 pages): `pdf convert` makes no call, no page is stale.
+- The same small book (14 segments) as two new EPUB projects: default (`copilot` /
+  `gpt-6.2-sol`) and `start --provider claude` (`sonnet`): 14 / 14 at the first attempt each,
+  exports clean in EPUBCheck.
+- In Chrome: what the three selects show equals what is sent after every change of provider,
+  model and effort tried, and after a refused save.
+- Review: one round of three models; no change was needed.
