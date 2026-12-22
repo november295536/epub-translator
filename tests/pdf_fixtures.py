@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import json
 import re
+from unittest.mock import patch
 
 import pymupdf
 
+import src.llm as llm
 from src.llm import LLMResponse, Usage
 
 W, H = 432, 648
@@ -137,3 +139,11 @@ def responder(rebuilt=None, issues=None, fixed=None):
             text = rebuilt[page]
         return LLMResponse(text=text, stop_reason='complete', usage=Usage(1000, 100), model=request.model)
     return answer
+
+
+def use_translator(fake):
+    """Every backend a project can name answers with `fake` inside the block
+    (a PDF project names copilot-sdk); models and rules stay the real ones."""
+    return patch.dict(llm.BACKENDS, {
+        name: type(cls.__name__, (cls,), {'complete': lambda self, request, cancel: fake.complete(request, cancel)})
+        for name, cls in llm.BACKENDS.items()})

@@ -17,6 +17,7 @@ import re
 from src.llm import Image, Message
 from src.pdf.calls import Caller
 from src.pdf.extract import render_png
+from src.pdf.probe import MUPDF_LOCK, serialized
 
 STRUCTURE_VERSION = 1
 # Contents pages are looked for among the first this many pages
@@ -81,6 +82,7 @@ def parse_entries(text: str):
     return [e for e in entries if isinstance(e, dict)], None
 
 
+@serialized
 def outline_entries(doc) -> list[dict]:
     """Entries from the PDF outline. Its top level is taken as chapters
     (level 2) unless a top-level title is a part ("Part ..."): then as parts."""
@@ -205,6 +207,7 @@ def build(doc, texts: list[str], work, settings: dict, caller: Caller, progress=
             'calls': log}
 
 
+@serialized
 def _png(work, doc, page: int, dpi: int) -> bytes:
     import os
     path = work.page_png(page)
@@ -216,7 +219,8 @@ def _png(work, doc, page: int, dpi: int) -> bytes:
 
 def _find_with_model(doc, settings: dict, caller: Caller, log: list) -> list[int] | None:
     count = min(TOC_SEARCH_PAGES, doc.page_count)
-    images = [Image(render_png(doc[i], TOC_FIND_DPI), 'image/png') for i in range(count)]
+    with MUPDF_LOCK:
+        images = [Image(render_png(doc[i], TOC_FIND_DPI), 'image/png') for i in range(count)]
 
     def parse(text):
         data = json_object(text)

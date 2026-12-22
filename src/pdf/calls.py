@@ -52,12 +52,14 @@ class Reply:
 
 class Caller:
     def __init__(self, backend, events: PdfEvents | None, timeout: float, cancel: threading.Event,
-                 notify: Callable[[str], None] | None = None):
+                 notify: Callable[[str], None] | None = None,
+                 observe: Callable[[str, dict], None] = lambda _event, _data: None):
         self.backend = backend
         self.events = events
         self.timeout = timeout
         self.cancel = cancel
         self.notify = notify or (lambda _msg: None)
+        self.observe = observe
         self._lock = threading.Lock()
         self._pause_until = 0.0
         self.stop_error: LLMError | None = None
@@ -71,7 +73,7 @@ class Caller:
             if self.cancel.wait(min(remaining, 1.0)):
                 raise CancelledError('cancelled')
 
-    def _check_stop(self) -> None:
+    def check_stop(self) -> None:
         if self.stop_error is not None:
             raise RunStopped(self.stop_error)
         if self.cancel.is_set():
@@ -89,9 +91,9 @@ class Caller:
         tries. Raises RunStopped, CancelledError."""
         used = 0
         while used < tries:
-            self._check_stop()
+            self.check_stop()
             self._wait_rate_limit()
-            self._check_stop()
+            self.check_stop()
             request = LLMRequest(system='', messages=list(messages), model=model, timeout=self.timeout,
                                  effort=effort, images=list(images))
             started = time.monotonic()
@@ -104,6 +106,7 @@ class Caller:
                     self._pause_until = max(self._pause_until, time.monotonic() + delay)
                 self._record(kind, segment, model, effort, started, log, entry, request, error=e)
                 self.notify(f'用量上限：{delay:.0f} 秒後繼續')
+                self.observe('rate_limit', {'resume_in': delay})
                 continue
             except (AuthError, BackendUnavailableError) as e:
                 self._record(kind, segment, model, effort, started, log, entry, request, error=e)

@@ -10,13 +10,14 @@ import time
 from dataclasses import dataclass, field
 
 from src.core.project import sha256_file
+from src.llm import CancelledError
 from src.pdf import extract as extract_step
 from src.pdf import structure as structure_step
 from src.pdf.assemble import assemble
 from src.pdf.calls import Caller, PdfEvents, RunStopped
 from src.pdf.epub_writer import write_epub
 from src.pdf.pages import page_input, inputs_digest, needs_work, page_records, run_pages
-from src.pdf.probe import PROBE_VERSION, open_pdf, probe
+from src.pdf.probe import MUPDF_LOCK, PROBE_VERSION, open_pdf, probe, serialized
 from src.pdf.readings import docling_page_text
 from src.pdf.report import write_report
 from src.pdf.settings import BACKEND, merge
@@ -49,6 +50,7 @@ def default_output(work_dir: str) -> str:
     return os.path.join(os.path.dirname(work_dir), os.path.basename(work_dir) + '.epub')
 
 
+@serialized
 def page_texts(doc, docling: dict | None, page_types: list[str]) -> list[str]:
     """Per page the text layer, or Docling's (OCR) text where there is none."""
     return [doc[i].get_text() if page_types[i] != 'image' else docling_page_text(docling, i + 1)
@@ -57,11 +59,17 @@ def page_texts(doc, docling: dict | None, page_types: list[str]) -> list[str]:
 
 def run(pdf_path: str, work_dir: str | WorkDir, *, out: str | None = None, from_step: str | None = None,
         redo: set[int] | frozenset = frozenset(), overrides: dict | None = None,
-        progress=lambda _msg: None, backend=None, notes: dict[int, str] | None = None) -> Result:
+        progress=lambda _msg: None, backend=None, notes: dict[int, str] | None = None,
+        cancel: threading.Event | None = None, observe=lambda _event, _data: None) -> Result:
     """Run the conversion. `notes`: a person's note per page, given to the
     rebuild of that page when it is converted (not part of its inputs
-    digest). Raises ConversionError, RunStopped (expired login / backend
-    unavailable: pages done are kept), KeyboardInterrupt."""
+    digest). `cancel`: set by another thread to stop the run (the web's
+    pause): calls in flight end, pages done are kept, CancelledError; the
+    extract step cannot be interrupted, the run ends after it.
+    `observe(event, data)` is told `step` {step, todo?: page numbers},
+    `page` {n, status} and `rate_limit` {resume_in}, from any thread. Raises
+    ConversionError, RunStopped (expired login / backend unavailable: pages
+    done are kept), CancelledError, KeyboardInterrupt."""
     if from_step is not None and from_step not in STEPS:
         raise ConversionError(f'unknown step: {from_step}')
     work = work_dir if isinstance(work_dir, WorkDir) else WorkDir(work_dir)
@@ -88,17 +96,21 @@ def run(pdf_path: str, work_dir: str | WorkDir, *, out: str | None = None, from_
                 backend=BACKEND, model=settings['rebuild_model'], effort=settings['rebuild_effort'],
                 check_model=settings['check_model'], check_effort=settings['check_effort'],
                 timeout=settings['timeout'])
-    cancel = threading.Event()
-    caller = Caller(backend or make_backend(), events, settings['timeout'], cancel, notify=progress)
+    cancel = cancel or threading.Event()
+    caller = Caller(backend or make_backend(), events, settings['timeout'], cancel, notify=progress,
+                    observe=observe)
     result = Result()
     state, error = 'failed', None
     try:
         result = _steps(work, doc, pdf_sha, settings, forced, redo, out, caller, progress,
-                        pages_kept=from_step == 'generate', notes=notes or {})
+                        pages_kept=from_step == 'generate', notes=notes or {}, observe=observe)
         state = 'completed'
         return result
     except RunStopped as e:
         state, error = 'stopped', type(e.error).__name__
+        raise
+    except CancelledError:
+        state = 'interrupted'
         raise
     except KeyboardInterrupt:
         cancel.set()
@@ -108,17 +120,21 @@ def run(pdf_path: str, work_dir: str | WorkDir, *, out: str | None = None, from_
         error = type(e).__name__
         raise
     finally:
+        with MUPDF_LOCK:
+            doc.close()
         events.emit('run_end', state=state, error=error, seconds=round(time.monotonic() - started, 3),
                     **{k: v for k, v in result.pages.items() if k in ('ok', 'disputed', 'failed')})
 
 
 def _steps(work: WorkDir, doc, pdf_sha: str, settings: dict, forced, redo, out, caller: Caller,
-           progress, pages_kept: bool = False, notes: dict | None = None) -> Result:
+           progress, pages_kept: bool = False, notes: dict | None = None,
+           observe=lambda _event, _data: None) -> Result:
     """`pages_kept` (--from generate): no page is converted but those named
     in `redo`; the EPUB is assembled from the page files as they are."""
     # 1 probe
     info = work.read_json('probe.json')
     if forced('probe') or not info or info.get('pdf_sha256') != pdf_sha or info.get('version') != PROBE_VERSION:
+        observe('step', {'step': 'probe'})
         progress('probe…')
         info = probe(work.source_pdf)
         work.write_json('probe.json', info)
@@ -129,10 +145,12 @@ def _steps(work: WorkDir, doc, pdf_sha: str, settings: dict, forced, redo, out, 
                       or marker.get('pdf_sha256') != pdf_sha)
     if (docling_needed or marker.get('dpi') != settings['dpi'] or marker.get('figure_dpi') != settings['figure_dpi']
             or marker.get('version') != extract_step.EXTRACT_VERSION):
+        observe('step', {'step': 'extract'})
         try:
             extract_step.extract(work, doc, settings, pdf_sha, docling_needed=docling_needed, progress=progress)
         except extract_step.ExtractError as e:
             raise ConversionError(str(e)) from e
+    caller.check_stop()
     docling = work.read_json('docling.json')
     figures = work.read_json('figures.json', [])
     texts = page_texts(doc, docling, info['page_types'])
@@ -140,6 +158,7 @@ def _steps(work: WorkDir, doc, pdf_sha: str, settings: dict, forced, redo, out, 
     # 3 structure
     structure = work.read_json('structure.json')
     if forced('structure') or not structure or structure.get('toc_setting') != settings['toc_pages']:
+        observe('step', {'step': 'structure'})
         progress('書籍結構…')
         try:
             structure = structure_step.build(doc, texts, work, settings, caller, progress)
@@ -158,6 +177,7 @@ def _steps(work: WorkDir, doc, pdf_sha: str, settings: dict, forced, redo, out, 
     for p in pages:
         if pages_kept and p not in redo:
             continue
+        caller.check_stop()
         pi = page_input(work, doc, docling, info, structure, figures, p)
         pi.note = (notes or {}).get(p)
         digest = inputs_digest(pi, settings)
@@ -166,12 +186,14 @@ def _steps(work: WorkDir, doc, pdf_sha: str, settings: dict, forced, redo, out, 
     progress(f'頁面：{len(todo)} 頁要轉換（範圍 {first}–{pages[-1]}，共 {len(pages)} 頁）')
     try:
         if todo:
-            run_pages(work, todo, settings, caller, progress)
+            observe('step', {'step': 'pages', 'todo': [pi.page for pi, _digest in todo]})
+            run_pages(work, todo, settings, caller, progress, observe)
     except RunStopped:
         _report(work, pages, structure, figures, [], None)
         raise
 
     # 5 generate
+    observe('step', {'step': 'generate'})
     records = page_records(work, range(first, pages[-1] + 1))
     records = {p: records.get(p) for p in pages}
     fig_files = {f['id']: f['file'] for f in figures if f.get('file')}

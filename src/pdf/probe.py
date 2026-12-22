@@ -4,11 +4,28 @@ invisible OCR layer over a scan (`ocr_layer`) or no text (`image`)."""
 
 from __future__ import annotations
 
+import functools
+import threading
+
 from src.core.project import sha256_file
 
 PROBE_VERSION = 1
 
+# PyMuPDF must not run in two threads at once; in the web server two books
+# can be converted, or one uploaded while another converts
+MUPDF_LOCK = threading.RLock()
 
+
+def serialized(fn):
+    """Run `fn` (a short piece of PyMuPDF work, never a model call) alone."""
+    @functools.wraps(fn)
+    def run(*args, **kwargs):
+        with MUPDF_LOCK:
+            return fn(*args, **kwargs)
+    return run
+
+
+@serialized
 def open_pdf(path: str):
     import pymupdf
     return pymupdf.open(path)
@@ -24,6 +41,7 @@ def page_type(page) -> str:
     return 'text'
 
 
+@serialized
 def probe(pdf_path: str) -> dict:
     doc = open_pdf(pdf_path)
     meta = doc.metadata or {}

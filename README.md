@@ -42,7 +42,7 @@ python3 --version                     # 應為 3.12 以上
 | `copilot-cli` | `copilot -p` | Claude：`claude-sonnet-5.5`（預設）、`claude-sonnet-5`、`claude-opus-5.5`（15x）、`claude-haiku-5.5`、`claude-haiku-4.5`（0.33x）；GPT：`gpt-6.2-sol`、`gpt-6.2-astra`、`gpt-6.1-sol`、`gpt-6.1-terra`、`gpt-6-sol`、`gpt-6-luna`、`gpt-6-astra`、`gpt-5.6-sol`、`gpt-5.6-luna`；Gemini：`gemini-4-carbon`、`gemini-4-argon`、`gemini-4-hydrogen`、`gemini-3.8-flash`（14x）；Grok：`grok-4.7`、`grok-4.6`（未標示者 1x，為 Copilot 計算的 premium request 倍數） | `copilot login` |
 | `copilot-sdk` | Copilot SDK（Python），執行環境為已安裝的 `copilot` | 與 `copilot-cli` 相同（同一份清單、同一個預設） | `copilot login`（同一個帳號） |
 
-- 後端與模型存在專案裡，新專案預設 `claude-cli`。CLI 用 `model set -b/-m` 只儲存設定（`model show` 顯示目前的設定與可用模型），或用 `start --backend/-b`、`--model/-m` 設定後直接開始翻譯；之後的執行沿用。Web 在「翻譯」頁的模型選單切換（只儲存設定），翻譯中切換會從下一段開始生效。換成另一個後端且不指定模型時用該後端的預設模型（指定的是專案目前的後端時不改動模型）；模型必須屬於要使用的後端，否則拒絕且不改動專案。`glossary extract` 使用專案目前的後端。
+- 後端與模型存在專案裡，新專案預設 `claude-cli`（PDF 專案預設 `copilot-sdk`，因為轉換本來就需要它）。CLI 用 `model set -b/-m` 只儲存設定（`model show` 顯示目前的設定與可用模型），或用 `start --backend/-b`、`--model/-m` 設定後直接開始翻譯；之後的執行沿用。Web 在「翻譯」頁的模型選單切換（只儲存設定），翻譯中切換會從下一段開始生效。換成另一個後端且不指定模型時用該後端的預設模型（指定的是專案目前的後端時不改動模型）；模型必須屬於要使用的後端，否則拒絕且不改動專案。`glossary extract` 使用專案目前的後端。
 - **推理強度與呼叫逾時**：也存在專案裡，與模型一樣設定（CLI `model set -e/--effort`、`-t/--timeout`，`model show` 顯示目前的值與模型可用的推理強度；Web「翻譯」頁模型選單旁的「推理強度」與「呼叫逾時（秒）」），翻譯中變更從下一段開始生效，翻譯與術語提取都使用。
   - 推理強度：Claude 後端的三個模型與 Copilot 的 Claude 5/5.5 系列、GPT 系列可選 `low`、`medium`、`high`、`xhigh`、`max`，其中 `gpt-6-sol`、`gpt-6-luna`、`gpt-5.6-sol`、`gpt-5.6-luna` 另有 `none`；Gemini 系列可選 `low`、`medium`、`high`；Grok 系列可選 `low`、`medium`、`high`、`xhigh`；`claude-haiku-4.5` 不可設定（不傳任何值）。`model show` 與翻譯頁列出目前模型可選的強度。預設 `low`。專案檔裡的強度是已知的強度（`none`、`low`、`medium`、`high`、`xhigh`、`max`）但不在目前模型的清單中（手動修改，或清單變短）時，呼叫與頁面都改用預設，檔案裡的值保留到換模型為止；不是已知強度的值（例如 `"bogus"`）會讓專案無法載入，請修正或刪除 `project.json` 的 `effort`。模型不接受的強度會被拒絕且不改動專案；換模型（或後端）時若原本的強度新模型不接受，會改回預設並在確認訊息中說明；只改逾時或強度不會清掉它。Claude 後端以 `--effort` 傳入（並忽略環境變數 `CLAUDE_CODE_EFFORT_LEVEL`），Copilot CLI 後端以 `--reasoning-effort` 傳入，Copilot SDK 後端以工作階段的 `reasoning_effort` 傳入；Copilot 拒絕強度時停下（Web 暫停、CLI 結束），不儲存結果。
   - 呼叫逾時：預設 180 秒，可設 30–3600 的整數秒。
@@ -64,13 +64,14 @@ python3 -m flask --app src.web.server:create_app run --port 3000
 
 開啟 http://localhost:3000：
 
-1. **書架** — 每本書的進度與下一步，點進去就到目前的步驟；把 EPUB 拖進來即可新增。同名專案若沒有在翻譯，會被取代（`project.json`、`source.epub` 重建，`log/failed/` 清除，舊的事件紀錄改名為 `log/events-<時間>.jsonl` 保留、統計從新書重新開始；`glossary.json` 保留），CLI 的 `init` 則拒絕已存在的專案
-2. **術語表** — 新增、編輯、批次刪除、自動提取；人物可填性別與備註
-3. **翻譯** — 各章節進度；選擇後端與模型、推理強度、呼叫逾時、worker 數、書籍簡介；背景翻譯並即時顯示進度（SSE），可暫停、繼續，可重試失敗段落
-4. **審閱** — 原文譯文對照編輯（自動儲存）與核可、單段重新翻譯、只顯示有問題的段落
-5. **搜尋** — 以關鍵字找段落並重新翻譯選取的段落
-6. **匯出** — 選擇格式，產生並下載 EPUB
-7. **統計** — 讀取專案的事件紀錄：依用途（翻譯、術語提取分開）與後端／模型／推理強度的呼叫次數、首次即通過、需多次呼叫（其中分割）、最終失敗、有回覆的呼叫的耗時中位數與 p90（不含暫停時取消、很快失敗與逾時的呼叫，並列出是根據幾次呼叫）、逾時次數、tokens，問題代碼依次數排列，以及每次執行（開始、結束、耗時、已翻譯／失敗、暫停）。翻譯進行中也可以看；按「重新整理」更新
+1. **書架** — 每本書的進度與下一步，點進去就到目前的步驟；把 EPUB 或 PDF 拖進來即可新增（PDF 需要 `requirements-pdf.txt` 的套件；同名專案已存在時拒絕，不會取代）。上傳 EPUB 時，同名專案若沒有在翻譯，會被取代（`project.json`、`source.epub` 重建，`log/failed/` 清除，舊的事件紀錄改名為 `log/events-<時間>.jsonl` 保留、統計從新書重新開始；`glossary.json` 保留），CLI 的 `init` 則拒絕已存在的專案
+2. **PDF 轉換**（只有 PDF 專案）— 在背景轉換頁面，可暫停、繼續，關掉網頁也會進行；對照原頁檢查有問題的頁面，修改、重做（可附說明）或核准；調整書籍結構；產生並下載 EPUB。可選擇轉換完停下來看頁面，或直接產生 EPUB 並開始翻譯（有頁面失敗時會停下）。翻譯開始後轉換就鎖定。伺服器重新啟動後按繼續即可接續
+3. **術語表** — 新增、編輯、批次刪除、自動提取；人物可填性別與備註
+4. **翻譯** — 各章節進度；選擇後端與模型、推理強度、呼叫逾時、worker 數、書籍簡介；背景翻譯並即時顯示進度（SSE），可暫停、繼續，可重試失敗段落
+5. **審閱** — 原文譯文對照編輯（自動儲存）與核可、單段重新翻譯、只顯示有問題的段落
+6. **搜尋** — 以關鍵字找段落並重新翻譯選取的段落
+7. **匯出** — 選擇格式，產生並下載 EPUB
+8. **統計** — 讀取專案的事件紀錄：依用途（翻譯、術語提取分開）與後端／模型／推理強度的呼叫次數、首次即通過、需多次呼叫（其中分割）、最終失敗、有回覆的呼叫的耗時中位數與 p90（不含暫停時取消、很快失敗與逾時的呼叫，並列出是根據幾次呼叫）、逾時次數、tokens，問題代碼依次數排列，以及每次執行（開始、結束、耗時、已翻譯／失敗、暫停）。翻譯進行中也可以看；按「重新整理」更新
 
 ### CLI
 

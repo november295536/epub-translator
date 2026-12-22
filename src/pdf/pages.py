@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 
 from src.llm import CancelledError, Image, Message
 from src.pdf.calls import Caller, RunStopped
+from src.pdf.probe import serialized
 from src.pdf.readings import DIFF_LIST_MAX, docling_page_html, docling_page_text, text_layer, word_diff
 from src.pdf.settings import PAGE_KEYS
 from src.pdf.structure import page_label, parse_issues, prompt_entries
@@ -35,6 +36,14 @@ PROMPT_VERSION = 1
 
 # Set by a person (PR 2/3): never overwritten unless --redo names the page
 KEPT_STATUSES = ('edited', 'approved')
+
+
+def page_status(record: dict | None) -> str:
+    """A page's status as the web shows it: `pending` without a page file,
+    `blank` for a page skipped as blank, else the record's."""
+    if record is None:
+        return 'pending'
+    return 'blank' if record.get('blank') and record['status'] == 'ok' else record['status']
 
 REBUILD = """You rebuild one printed book page as XHTML body content.
 {images}
@@ -153,6 +162,7 @@ def _position(bbox, width: float, height: float) -> str:
     return f'{where} of the page, {round(100 * (x1 - x0) / width) if width else 0}% of its width'
 
 
+@serialized
 def page_input(work: WorkDir, doc, docling: dict | None, probe: dict, structure: dict | None,
                figures: list[dict], page: int) -> PageInput:
     """Everything a page's calls need (read here, in one thread: PyMuPDF
@@ -356,10 +366,12 @@ class PagesResult:
 
 
 def run_pages(work: WorkDir, todo: list[tuple[PageInput, str]], settings: dict, caller: Caller,
-              progress=None) -> PagesResult:
+              progress=None, observe=lambda _event, _data: None) -> PagesResult:
     """Convert the pages (PageInput, digest) with `settings['workers']`
-    threads, writing each page file when done. Raises RunStopped (after the
-    pages in flight ended) and KeyboardInterrupt (calls cancelled)."""
+    threads, writing each page file when done (then `observe('page', {n,
+    status})`). Raises RunStopped (after the pages in flight ended),
+    CancelledError (cancelled with pages left) and KeyboardInterrupt (calls
+    cancelled)."""
     result = PagesResult()
     lock = threading.Lock()
     total = len(todo)
@@ -389,6 +401,7 @@ def run_pages(work: WorkDir, todo: list[tuple[PageInput, str]], settings: dict, 
                 counts = ' '.join(f'{k} {v}' for k, v in sorted(result.counts.items()))
                 progress(f'[{result.done}/{total}] p{pi.page:04d} {record["status"]} | {counts} | '
                          f'tokens {result.tokens_in // 1000}k in / {result.tokens_out // 1000}k out')
+            observe('page', {'n': pi.page, 'status': page_status(record)})
         return record
 
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=settings['workers'])
@@ -403,6 +416,8 @@ def run_pages(work: WorkDir, todo: list[tuple[PageInput, str]], settings: dict, 
     pool.shutdown(wait=True)
     if caller.stop_error is not None:
         raise RunStopped(caller.stop_error)
+    if result.done < total:   # cancelled, or the backend shuts down with the process
+        raise CancelledError('cancelled')
     return result
 
 
