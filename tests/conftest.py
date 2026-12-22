@@ -295,9 +295,11 @@ def assert_context_prompts(prompts, project_dir):
 # --- Backend seam -------------------------------------------------------------
 
 def use_fake_backend(fake):
-    """Make every engine and extractor created inside the block use `fake`."""
+    """Make every engine and extractor created inside the block use `fake`,
+    whatever provider the project names."""
     from unittest.mock import patch
-    return patch('src.llm.default_backend', return_value=fake)
+    return patch.multiple('src.llm', default_backend=lambda: fake,
+                          BACKENDS={'copilot': lambda: fake, 'claude': lambda: fake})
 
 
 # --- Project lock held by another process --------------------------------------

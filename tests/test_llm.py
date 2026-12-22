@@ -284,7 +284,7 @@ class TestInterfaceDetails:
     def test_claude_cli_identity(self):
         from src.llm import EFFORT_LEVELS, Capabilities, ModelInfo
         backend = ClaudeCLI()
-        assert backend.name == 'claude-cli'
+        assert backend.name == 'claude'
         assert backend.capabilities == Capabilities(
             separate_system=False, multi_turn=False, reports_usage=False,
             sampling_params=False, suggested_concurrency=1)
@@ -312,11 +312,11 @@ class TestInterfaceDetails:
         with patch('src.llm.cli.run_process', side_effect=subprocess.TimeoutExpired('c', 2)):
             with pytest.raises(TransientError) as info:
                 ClaudeCLI().complete(_request(timeout=2.5), threading.Event())
-        assert str(info.value) == 'claude-cli timed out after 2.5 s'
+        assert str(info.value) == 'claude timed out after 2.5 s'
         with patch('src.llm.cli.run_process', side_effect=FileNotFoundError('nope')):
             with pytest.raises(LLMError) as info:
                 ClaudeCLI().complete(_request(), threading.Event())
-        assert str(info.value) == 'claude-cli could not be started: nope'
+        assert str(info.value) == 'claude could not be started: nope'
 
     def test_cancel_message(self, tmp_path):
         cancel = threading.Event()
@@ -598,11 +598,6 @@ class TestClassificationOfReplies:
 class TestBackendDefaults:
     """Item 12: backends name their default model and auth hint."""
 
-    def test_claude(self):
-        backend = ClaudeCLI()
-        assert backend.default_model in [m.alias for m in backend.list_models()]
-        assert 'claude /login' in backend.auth_hint
-
     def test_fake(self):
         backend = FakeBackend()
         assert backend.default_model == 'fake-model'
@@ -647,10 +642,6 @@ class TestRound1Exact:
         timer.join()
         assert str(info.value) == 'cancelled'
 
-    def test_fake_auth_hint(self):
-        assert FakeBackend().auth_hint == 'fake: sign in again'
-
-
 # --- Review round 2 ---------------------------------------------------------------
 
 import errno
@@ -679,7 +670,7 @@ class TestRound2StartErrors:
                 ClaudeCLI().complete(_request(), threading.Event())
         # Neither run-level nor retried
         assert type(info.value) is LLMError
-        assert str(info.value) == f'claude-cli could not be started: {error}'
+        assert str(info.value) == f'claude could not be started: {error}'
 
 
 class TestRound2GroupKilledAfterParentExit:
@@ -912,7 +903,7 @@ class TestRound3ResourceErrors:
         with patch('src.llm.cli.run_process', side_effect=error):
             with pytest.raises(TransientError) as info:
                 ClaudeCLI().complete(_request(), threading.Event())
-        assert str(info.value) == f'claude-cli could not be started: {error}'
+        assert str(info.value) == f'claude could not be started: {error}'
 
     def test_blocking_io_error_is_transient(self):
         # What a failing fork raises

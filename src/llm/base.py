@@ -10,7 +10,7 @@ import threading
 from dataclasses import dataclass, field
 from typing import List, Optional, Protocol, Tuple
 
-# The reasoning effort levels both CLIs know, lowest first (each model
+# The reasoning effort levels both providers know, lowest first (each model
 # declares the ones it takes in ModelInfo.efforts)
 EFFORT_LEVELS = ('low', 'medium', 'high', 'xhigh', 'max')
 # Every level a model may declare: also Copilot's `none`, which some of its
@@ -126,10 +126,10 @@ class CancelledError(LLMError):
 
 
 class LLMBackend(Protocol):
-    name: str
+    name: str              # of its provider (project.json `backend`)
+    label: str             # the provider's name as shown to the user
     capabilities: Capabilities
     default_model: str     # alias used when a project names none
-    auth_hint: str         # what the user should do after an AuthError
 
     def list_models(self) -> List[ModelInfo]: ...
 

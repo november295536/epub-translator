@@ -539,7 +539,7 @@ class TestSummary:
     def test_text_report(self):
         text = '\n'.join(text_report({**summarize(SAMPLE, skipped=1), 'exists': True}))
         assert '略過 1 行' in text and 'b / m1 / low' in text and 'tag_count 1' in text
-        assert '中位數 4.0 秒' in text and 'p90 6.0 秒' in text and '逾時 1 次' in text and '後端未回報' in text
+        assert '中位數 4.0 秒' in text and 'p90 6.0 秒' in text and '逾時 1 次' in text and '供應商未回報' in text
         assert '未結束' in text
 
 
@@ -893,12 +893,12 @@ RICH_SUMMARY = {'records': 12,
 
 RICH_TEXT = ('事件紀錄：12 筆\n'
  '\n'
- '依後端／模型／推理強度：\n'
+ '依供應商／模型／推理強度：\n'
  '  翻譯：? / m3 / -\n'
  '    模型呼叫 0 次：無\n'
  '    段落 1：首次即通過 0（0.0%），需多次呼叫 0（0.0%；其中分割 0），最終失敗 1（100.0%）\n'
  '    回覆耗時（0 次有回覆的呼叫）：中位數 -，p90 -\n'
- '    tokens：後端未回報\n'
+ '    tokens：供應商未回報\n'
  '  翻譯：b / m1 / low\n'
  '    模型呼叫 3 次：accepted 2、rejected 1\n'
  '    段落 1：首次即通過 0（0.0%），需多次呼叫 1（100.0%；其中分割 1），最終失敗 0（0.0%）\n'
@@ -1144,8 +1144,8 @@ class TestCheapKills:
         assert c['seconds'] == 1.235 and c['warnings'] == ['length_ratio']
         assert 'issues' not in c and 'effort' not in c
         from src.core.project import CallSettings
-        assert events.settings_fields(CallSettings('copilot-sdk', 'mx', 'high', 60)) == {
-            'backend': 'copilot-sdk', 'model': 'mx', 'effort': 'high', 'timeout': 60}
+        assert events.settings_fields(CallSettings('copilot', 'mx', 'high', 60)) == {
+            'backend': 'copilot', 'model': 'mx', 'effort': 'high', 'timeout': 60}
 
     def test_read_records_field_checks(self, tmp_path):
         path = events_path(str(tmp_path))

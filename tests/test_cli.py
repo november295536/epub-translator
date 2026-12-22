@@ -167,7 +167,7 @@ class TestCLIStart:
         full_path = os.path.join(str(tmp_path), project_dir)
 
         with patch('src.llm.cli.run_process', side_effect=echo_process):
-            result = runner.invoke(cli, ['start', '--project', full_path])
+            result = runner.invoke(cli, ['start', '-b', 'claude', '--project', full_path])
 
         assert result.exit_code == 0
         assert '完成' in result.output
@@ -233,7 +233,7 @@ class TestCLIModelOption:
         full_path = os.path.join(str(tmp_path), project_dir)
 
         with patch('src.llm.cli.run_process', side_effect=echo_process) as mock_run:
-            result = runner.invoke(cli, ['start', '--project', full_path, '--model', 'opus'])
+            result = runner.invoke(cli, ['start', '-b', 'claude', '--project', full_path, '--model', 'opus'])
 
         assert result.exit_code == 0
         assert '使用模型：opus' in result.output
@@ -267,7 +267,7 @@ class TestCLIModelOption:
         full_path = os.path.join(str(tmp_path), project_dir)
 
         with patch('src.llm.cli.run_process', side_effect=echo_process) as mock_run:
-            result = runner.invoke(cli, ['start', '--project', full_path])
+            result = runner.invoke(cli, ['start', '-b', 'claude', '--project', full_path])
 
         assert result.exit_code == 0
         assert '使用模型：sonnet' in result.output
@@ -288,7 +288,7 @@ class TestCLIWorkersOption:
         full_path = os.path.join(str(tmp_path), project_dir)
 
         with patch('src.llm.cli.run_process', side_effect=echo_process):
-            result = runner.invoke(cli, ['start', '--project', full_path, '--workers', '3'])
+            result = runner.invoke(cli, ['start', '-b', 'claude', '--project', full_path, '--workers', '3'])
 
         assert result.exit_code == 0
         assert '並行 Workers：3' in result.output
@@ -302,7 +302,7 @@ class TestCLIWorkersOption:
         full_path = os.path.join(str(tmp_path), project_dir)
 
         with patch('src.llm.cli.run_process', side_effect=echo_process):
-            result = runner.invoke(cli, ['start', '--project', full_path])
+            result = runner.invoke(cli, ['start', '-b', 'claude', '--project', full_path])
 
         assert result.exit_code == 0
         # Should not show workers line when workers=1
@@ -725,23 +725,23 @@ class TestCLIModelCommand:
         path = _make_project(str(tmp_path / 'p'), n=1)
         result = runner.invoke(cli, ['model', 'show', '-p', path])
         assert (result.exit_code, result.output) == (
-            0, '後端：claude-cli\n模型：sonnet\n可用模型：sonnet, opus, haiku\n'
+            0, '供應商：claude\n模型：sonnet\n可用模型：sonnet, opus, haiku\n'
                '推理強度：low\n可用推理強度：low, medium, high, xhigh, max\n呼叫逾時：180 秒\n')
 
     def test_set_backend_then_extract_uses_it(self, runner, tmp_path, monkeypatch):
         import src.llm as llm
         path = _make_project(str(tmp_path / 'p'), n=2)
         fake = FakeBackend(['[{"term": "MARK1", "translation": "標記", "category": "term"}]'])
-        monkeypatch.setitem(llm.BACKENDS, 'copilot-cli', lambda: fake)
-        result = runner.invoke(cli, ['model', 'set', '-b', 'copilot-cli', '-p', path])
+        monkeypatch.setitem(llm.BACKENDS, 'copilot', lambda: fake)
+        result = runner.invoke(cli, ['model', 'set', '-b', 'copilot', '-p', path])
         assert (result.exit_code, result.output) == (
-            0, '已設定模型：fake-model（copilot-cli）\n推理強度：此模型不可設定，呼叫逾時：180 秒\n')
+            0, '已設定模型：fake-model（copilot）\n推理強度：此模型不可設定，呼叫逾時：180 秒\n')
         raw = json.loads(self._bytes(path))
-        assert (raw['backend'], raw['model']) == ('copilot-cli', 'fake-model')
+        assert (raw['backend'], raw['model']) == ('copilot', 'fake-model')
         result = runner.invoke(cli, ['model', 'show', '--project', path])
-        assert result.output == ('後端：copilot-cli\n模型：fake-model\n可用模型：fake-model\n'
+        assert result.output == ('供應商：copilot\n模型：fake-model\n可用模型：fake-model\n'
                                  '推理強度：此模型不可設定\n可用推理強度：無\n呼叫逾時：180 秒\n')
-        # the default backend (claude-cli) would refuse: conftest blocks real processes
+        # the default backend (claude) would refuse: conftest blocks real processes
         result = runner.invoke(cli, ['glossary', 'extract', '--project', path])
         assert result.exit_code == 0, result.output
         assert [r.model for r in fake.requests] == ['fake-model']
@@ -749,23 +749,23 @@ class TestCLIModelCommand:
     def test_set_model_of_the_project_backend(self, runner, tmp_path):
         path = _make_project(str(tmp_path / 'p'), n=1)
         result = runner.invoke(cli, ['model', 'set', '-m', 'opus', '-p', path])
-        assert (result.exit_code, result.output) == (0, '已設定模型：opus（claude-cli）\n推理強度：low，呼叫逾時：180 秒\n')
+        assert (result.exit_code, result.output) == (0, '已設定模型：opus（claude）\n推理強度：low，呼叫逾時：180 秒\n')
         raw = json.loads(self._bytes(path))
         assert raw['model'] == 'opus' and 'backend' not in raw
 
     def test_set_both(self, runner, tmp_path, monkeypatch):
         import src.llm as llm
         path = _make_project(str(tmp_path / 'p'), n=1)
-        monkeypatch.setitem(llm.BACKENDS, 'copilot-cli', lambda: FakeBackend([]))
-        result = runner.invoke(cli, ['model', 'set', '-b', 'copilot-cli', '-m', 'fake-model',
+        monkeypatch.setitem(llm.BACKENDS, 'copilot', lambda: FakeBackend([]))
+        result = runner.invoke(cli, ['model', 'set', '-b', 'copilot', '-m', 'fake-model',
                                      '-p', path])
         assert result.exit_code == 0, result.output
         # the project's own backend again, with one of its models
-        result = runner.invoke(cli, ['model', 'set', '-b', 'copilot-cli', '-m', 'fake-model',
+        result = runner.invoke(cli, ['model', 'set', '-b', 'copilot', '-m', 'fake-model',
                                      '-p', path])
         assert result.exit_code == 0, result.output
         raw = json.loads(self._bytes(path))
-        assert (raw['backend'], raw['model']) == ('copilot-cli', 'fake-model')
+        assert (raw['backend'], raw['model']) == ('copilot', 'fake-model')
 
     def test_own_backend_alone_changes_nothing(self, runner, tmp_path):
         """The project's own backend without -m keeps a non-default model
@@ -777,8 +777,8 @@ class TestCLIModelCommand:
         pm.save()
         before = self._bytes(path)
         with patch.object(ProjectManager, 'save') as save:
-            result = runner.invoke(cli, ['model', 'set', '-b', 'claude-cli', '-p', path])
-        assert (result.exit_code, result.output) == (0, '已設定模型：opus（claude-cli）\n推理強度：low，呼叫逾時：180 秒\n')
+            result = runner.invoke(cli, ['model', 'set', '-b', 'claude', '-p', path])
+        assert (result.exit_code, result.output) == (0, '已設定模型：opus（claude）\n推理強度：low，呼叫逾時：180 秒\n')
         assert save.call_count == 0
         assert self._bytes(path) == before
         assert ProjectManager(path).load().model == 'opus'
@@ -786,15 +786,15 @@ class TestCLIModelCommand:
     @pytest.mark.parametrize('args, message', [
         (['-m', 'nope'],
          "Invalid value for '--model' / '-m': 無效的模型：nope，可用模型：sonnet, opus, haiku"),
-        (['-b', 'copilot-cli', '-m', 'sonnet'],
+        (['-b', 'copilot', '-m', 'sonnet'],
          "Invalid value for '--model' / '-m': 無效的模型：sonnet，可用模型：fake-model"),
-        (['-b', 'nope'], "Invalid value for '--backend' / '-b': 'nope' is not one of"),
-        ([], 'Error: 請指定 --backend/-b、--model/-m、--effort/-e 或 --timeout/-t（可合併）'),
+        (['-b', 'nope'], "Invalid value for '--provider' / '--backend' / '-b': 'nope' is not one of"),
+        ([], 'Error: 請指定 --provider/-b、--model/-m、--effort/-e 或 --timeout/-t（可合併）'),
     ])
     def test_refused_values_change_nothing(self, runner, tmp_path, monkeypatch, args, message):
         import src.llm as llm
         path = _make_project(str(tmp_path / 'p'), n=1)
-        monkeypatch.setitem(llm.BACKENDS, 'copilot-cli', lambda: FakeBackend([]))
+        monkeypatch.setitem(llm.BACKENDS, 'copilot', lambda: FakeBackend([]))
         before = self._bytes(path)
         result = runner.invoke(cli, ['model', 'set', '-p', path] + args)
         assert result.exit_code == 2
@@ -822,9 +822,9 @@ class TestCLIModelCommand:
 
     def test_help(self, runner):
         output = ' '.join(runner.invoke(cli, ['model', 'set', '--help']).output.split())
-        assert "--model TEXT Model: one of the backend's models" in output
-        assert ("Backend; when it differs from the project's and --model is not given, "
-                "that backend's default model is taken") in output
+        assert "--model TEXT Model: one of the provider's models" in output
+        assert ("Model provider; when it differs from the project's and --model is not given, "
+                "that provider's default model is taken") in output
 
 
 class TestCLIBackendUnavailable:
@@ -833,7 +833,7 @@ class TestCLIBackendUnavailable:
     @pytest.mark.parametrize('workers', ['1', '3'])
     def test_stops_run(self, runner, tmp_path, workers):
         path = _make_project(str(tmp_path / 'p'), n=3)
-        error = BackendUnavailableError('claude-cli could not be started: not found')
+        error = BackendUnavailableError('claude could not be started: not found')
         with use_fake_backend(FakeBackend(responder=lambda r: (_ for _ in ()).throw(error))):
             result = runner.invoke(cli, ['start', '--project', path, '--workers', workers])
         assert result.exit_code == 1
@@ -874,7 +874,7 @@ class TestCLIRound1Exact:
 
     def test_model_help(self, runner):
         output = ' '.join(runner.invoke(cli, ['start', '--help']).output.split())
-        assert "--model TEXT Translation model: one of the backend's models " in output
+        assert "--model TEXT Translation model: one of the provider's models " in output
 
     def test_workers_are_daemons(self, runner, tmp_path):
         path = _make_project(str(tmp_path / 'p'), n=2)

@@ -56,7 +56,7 @@ def pdf_stage(monkeypatch):
 def backend(monkeypatch):
     """`backend(fake)`: the backend of the next conversion runs."""
     def use(fake):
-        monkeypatch.setattr(pipeline, 'make_backend', lambda: fake)
+        monkeypatch.setattr(pipeline, 'make_backend', lambda _provider: fake)
         return fake
     use(FakeBackend(responder=pf.responder()))
     return use
@@ -290,24 +290,24 @@ def _model(project):
     return data.backend, data.model, data.effort
 
 
-def test_the_first_generate_takes_the_copilot_sdk_default_and_later_ones_keep_the_projects(client, converted):
+def test_the_first_generate_takes_the_default_and_later_ones_keep_the_projects(client, converted):
     assert client.get(API).get_json()['translation'] == {
-        'backend': 'copilot-sdk', 'model': 'claude-sonnet-5.5', 'effort': 'low'}
+        'backend': 'copilot', 'model': 'gpt-6.2-sol', 'effort': 'low'}
     assert client.post(f'{API}/generate', json={}).status_code == 200
-    assert _model(converted) == ('copilot-sdk', 'claude-sonnet-5.5', None)
-    client.put('/api/projects/book/model', json={'model': 'gpt-6.2-sol', 'effort': 'high'})   # by hand
-    chosen = {'backend': 'copilot-sdk', 'model': 'gpt-6.2-sol', 'effort': 'high'}
+    assert _model(converted) == ('copilot', 'gpt-6.2-sol', None)
+    client.put('/api/projects/book/model', json={'model': 'gpt-6.1-sol', 'effort': 'high'})   # by hand
+    chosen = {'backend': 'copilot', 'model': 'gpt-6.1-sol', 'effort': 'high'}
     assert client.get(API).get_json()['translation'] == chosen
     assert client.post(f'{API}/generate', json={}).status_code == 200
     assert _model(converted) == tuple(chosen.values())
     # named by generate: those
     assert client.post(f'{API}/generate', json={'translation': {'model': 'claude-opus-5.5'}}).status_code == 200
-    assert _model(converted) == ('copilot-sdk', 'claude-opus-5.5', 'high')
+    assert _model(converted) == ('copilot', 'claude-opus-5.5', 'high')
 
 
 def test_a_chosen_model_reaches_the_automatic_translation(client, tmp_path, project, backend):
     held = backend(HeldBackend({1, 2, 3, 4, 5}))
-    _create(client, tmp_path, after='translate', translation={'backend': 'claude-cli', 'model': 'opus'})
+    _create(client, tmp_path, after='translate', translation={'backend': 'claude', 'model': 'opus'})
     assert held.held.wait(WAIT)
     client.post(f'{API}/pause')
     _ended(project)
@@ -317,7 +317,7 @@ def test_a_chosen_model_reaches_the_automatic_translation(client, tmp_path, proj
         client.post(f'{API}/start', json={'translation': {'effort': 'high'}})   # the model stays chosen
         assert _ended(project)['state'] == 'completed'
         _translated()
-    assert _model(project) == ('claude-cli', 'opus', 'high')
+    assert _model(project) == ('claude', 'opus', 'high')
     assert pp.read_state(project)['translation'] is None      # used up: the project's own count now
 
 
@@ -450,9 +450,12 @@ def test_not_a_pdf_project_is_404(client, tmp_path):
 
 def test_models(client, converted):
     data = client.get('/api/conversion/models').get_json()
-    assert data == client.get(f'{API}/models').get_json()
-    models = {m['alias']: m for m in data['models']}
-    assert data['defaults']['rebuild_model'] in models and all(m['images'] for m in models.values())
+    copilot, claude = data['providers']
+    assert (copilot['name'], claude['name']) == ('copilot', 'claude')
+    assert not any(m['images'] for m in claude['models'])
+    models = {m['alias']: m for m in copilot['models']}
+    assert data['defaults']['rebuild_provider'] == data['defaults']['check_provider'] == 'copilot'
+    assert models[data['defaults']['rebuild_model']]['images']
     assert 'high' in models[data['defaults']['check_model']]['efforts']
 
 

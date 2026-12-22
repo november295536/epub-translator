@@ -181,8 +181,24 @@ def _report_created(created) -> None:
         click.echo(f"其中 {passthrough} 個是沒有註解的程式碼，原樣保留，不需翻譯")
 
 
+class _ProviderChoice(click.Choice):
+    """A provider's name; the names from before 2.5.0 are accepted."""
+
+    def __init__(self):
+        super().__init__(list(llm.BACKENDS))
+
+    def convert(self, value, param, ctx):
+        return super().convert(llm.provider_name(value), param, ctx)
+
+
+def _provider_option(help_text: str):
+    # --backend: its name before 2.5.0
+    return click.option('--provider', '--backend', '-b', 'backend', default=None, type=_ProviderChoice(),
+                        help=help_text)
+
+
 # The option each refused setting is reported against
-_SETTING_OPTIONS = {'backend': "'--backend' / '-b'", 'model': "'--model' / '-m'",
+_SETTING_OPTIONS = {'backend': "'--provider' / '-b'", 'model': "'--model' / '-m'",
                     'effort': "'--effort' / '-e'", 'timeout': "'--timeout' / '-t'"}
 
 
@@ -207,10 +223,9 @@ def _settings_line(pm) -> str:
 
 @cli.command()
 @click.option('--project', '-p', default=None, help='Project directory path')
-@click.option('--backend', '-b', default=None, type=click.Choice(sorted(llm.BACKENDS)),
-              help="Backend for this and later runs (default: the project's, else claude-cli)")
+@_provider_option("Model provider for this and later runs (default: the project's)")
 @click.option('--model', '-m', default=None,
-              help="Translation model: one of the backend's models")
+              help="Translation model: one of the provider's models")
 @click.option('--workers', '-w', type=click.IntRange(1, 20), default=1,
               help='Number of parallel workers (1-20)')
 @click.option('--retry-failed', is_flag=True, default=False,
@@ -242,7 +257,7 @@ def _start(project_dir, backend, model, workers, retry_failed):
         click.echo(refused)
         sys.exit(1)
     pm = ProjectManager(project_dir)
-    pm.load()  # under the lock: the backend and model are checked against this
+    pm.load()  # under the lock: the provider and model are checked against this
     if _select_model(pm, backend, model):
         pm.save()
 
@@ -255,8 +270,7 @@ def _start(project_dir, backend, model, workers, retry_failed):
         return
 
     progress = pm.get_progress()
-    click.echo(f"使用模型：{pm.data.model}"
-               + (f"（{pm.data.backend}）" if pm.data.backend else ''))
+    click.echo(f"使用模型：{pm.data.model}（{pm.call_settings().provider}）")
     click.echo(_settings_line(pm))
     click.echo(f"繼續翻譯：{progress['translated']}/{progress['total']} 已完成 ({progress['percent']}%)")
     click.echo(f"剩餘 {len(pending)} 個段落待翻譯")
@@ -599,6 +613,22 @@ def _start_parallel(pm, gm, pending, all_segments, progress, num_workers, log_di
 _PDF_STEPS = ('probe', 'extract', 'structure', 'pages', 'generate')
 
 
+def _page_model_options(command):
+    """The options of the two models of a PDF page; stored with the conversion."""
+    for option in reversed((
+            click.option('--rebuild-provider', default=None, type=_ProviderChoice(),
+                         help='Provider of the model that rebuilds pages (takes images; default copilot)'),
+            click.option('--rebuild-model', default=None,
+                         help='Model that rebuilds pages (takes images; with only a new provider: its default)'),
+            click.option('--rebuild-effort', default=None, help='Its reasoning effort'),
+            click.option('--check-provider', default=None, type=_ProviderChoice(),
+                         help='Provider of the model that checks pages (default copilot)'),
+            click.option('--check-model', default=None, help='Model that checks pages (another vendor)'),
+            click.option('--check-effort', default=None, help='Its reasoning effort'))):
+        command = option(command)
+    return command
+
+
 @cli.command()
 @click.argument('pdf_file', type=click.Path(exists=True, dir_okay=False))
 @click.option('--output', '-o', 'out', default=None, type=click.Path(dir_okay=False),
@@ -609,10 +639,7 @@ _PDF_STEPS = ('probe', 'extract', 'structure', 'pages', 'generate')
               help='Run again from this step (pages: only the pages that need it)')
 @click.option('--redo', default=None, help='Pages to convert again, e.g. 12,45-47 (also edited/approved ones)')
 @click.option('--pages', default=None, help='Page range A-B (a test run) or "all"; stored')
-@click.option('--rebuild-model', default=None, help='Model that rebuilds pages (copilot-sdk, takes images)')
-@click.option('--rebuild-effort', default=None, help='Its reasoning effort')
-@click.option('--check-model', default=None, help='Model that checks pages (another vendor)')
-@click.option('--check-effort', default=None, help='Its reasoning effort')
+@_page_model_options
 @click.option('--workers', '-w', type=click.IntRange(1, 20), default=None, help='Pages at a time (default 6)')
 @click.option('--timeout', type=click.IntRange(30, 3600), default=None, help='Seconds per call (default 900)')
 @click.option('--dpi', type=click.IntRange(50, 600), default=None, help='Page image resolution (default 200)')
@@ -627,10 +654,9 @@ _PDF_STEPS = ('probe', 'extract', 'structure', 'pages', 'generate')
 @click.option('--review', 'stop_at_review', is_flag=True, default=False,
               help='With --project: stop when the pages are done (stage review), do not generate')
 @click.pass_context
-def pdf2epub(ctx, pdf_file, out, work_dir, from_step, redo, pages, rebuild_model, rebuild_effort, check_model,
-             check_effort, workers, timeout, dpi, figure_dpi, toc_pages, title, author, diff_list, then_init,
-             as_project, stop_at_review):
-    """Convert a PDF into an EPUB (models of copilot-sdk read the page images).
+def pdf2epub(ctx, pdf_file, out, work_dir, from_step, redo, pages, workers, timeout, dpi, figure_dpi,
+             toc_pages, title, author, diff_list, then_init, as_project, stop_at_review, **page_models):
+    """Convert a PDF into an EPUB (the models read the page images).
 
     Every step writes into the work directory and is skipped when its output
     is current, so a stopped run resumes. Settings are stored there
@@ -655,10 +681,8 @@ def pdf2epub(ctx, pdf_file, out, work_dir, from_step, redo, pages, rebuild_model
     work_dir = work_dir or os.path.join('pdf-work', base)
     try:
         overrides = {
-            'rebuild_model': rebuild_model, 'rebuild_effort': rebuild_effort, 'check_model': check_model,
-            'check_effort': check_effort, 'workers': workers, 'timeout': timeout, 'dpi': dpi,
-            'figure_dpi': figure_dpi, 'toc_pages': parse_range(toc_pages), 'pages': parse_range(pages),
-            'title': title, 'author': author, 'diff_list': diff_list,
+            **page_models, 'workers': workers, 'timeout': timeout, 'dpi': dpi, 'figure_dpi': figure_dpi,
+            'toc_pages': parse_range(toc_pages), 'pages': parse_range(pages), 'title': title, 'author': author, 'diff_list': diff_list,
         }
         redo_pages = parse_pages(redo) if redo else set()
     except SettingError as e:
@@ -681,8 +705,7 @@ def pdf2epub(ctx, pdf_file, out, work_dir, from_step, redo, pages, rebuild_model
         click.echo(f"轉換停止：{e}")
         sys.exit(1)
     except RunStopped as e:
-        hint = f"（{llm.CopilotSDK.auth_hint}）" if isinstance(e.error, AuthError) else ''
-        click.echo(f"轉換停止（{type(e.error).__name__}）：{e}{hint}")
+        click.echo(f"轉換停止（{type(e.error).__name__}）：{e}")
         click.echo("已完成的頁面都已保存；再執行一次同樣的指令即可接續。")
         sys.exit(1)
 
@@ -720,8 +743,7 @@ class _pdf_errors:
         if isinstance(e, SettingError):
             raise click.UsageError(str(e)) from e
         if isinstance(e, RunStopped):
-            hint = f"（{llm.CopilotSDK.auth_hint}）" if isinstance(e.error, AuthError) else ''
-            click.echo(f"轉換停止（{type(e.error).__name__}）：{e}{hint}")
+            click.echo(f"轉換停止（{type(e.error).__name__}）：{e}")
             click.echo("已完成的頁面都已保存；再執行一次即可接續。")
             sys.exit(1)
         if isinstance(e, (pipeline.ConversionError, PdfProjectError, ProjectLockedError)):
@@ -828,11 +850,13 @@ def pdf_status(project):
 @click.option('--project', '-p', required=True, help='Project directory path')
 @click.option('--review', 'stop_at_review', is_flag=True, default=False,
               help='Stop when the pages are done (stage review), do not generate')
-def pdf_convert(project, stop_at_review):
-    """Convert the pages still to do (resume), then generate unless --review."""
+@_page_model_options
+def pdf_convert(project, stop_at_review, **page_models):
+    """Convert the pages still to do (resume), then generate unless --review.
+    A changed model converts the pages again."""
     def progress(message: str) -> None:
         click.echo(message, err=True)
-    _pdf_convert(_pdf_project_dir(project), set(), None, None, stop_at_review, progress)
+    _pdf_convert(_pdf_project_dir(project), set(), None, page_models, stop_at_review, progress)
 
 
 @pdf.command('redo')
@@ -1259,11 +1283,11 @@ def brief_set(text, project):
     click.echo("已設定書籍簡介。" if pm.data.brief else "已移除書籍簡介。")
 
 
-# --- Backend and model ---
+# --- Provider and model ---
 
 @cli.group()
 def model():
-    """Show or set the project's backend, model, reasoning effort and call timeout
+    """Show or set the project's provider, model, reasoning effort and call timeout
     (without translating)."""
 
 
@@ -1279,7 +1303,7 @@ def _model_lines(aliases) -> str:
 @model.command('show')
 @click.option('--project', '-p', default=None, help='Project directory path')
 def model_show(project):
-    """Show the project's backend, model, reasoning effort and call timeout."""
+    """Show the project's provider, model, reasoning effort and call timeout."""
     project_dir = _find_project(project)
     if not project_dir:
         click.echo("找不到專案。")
@@ -1287,7 +1311,7 @@ def model_show(project):
     pm = ProjectManager(project_dir)
     pm.load()
     settings = pm.call_settings()
-    click.echo(f"後端：{pm.data.backend or llm.default_backend().name}")
+    click.echo(f"供應商：{settings.provider}")
     click.echo(f"模型：{pm.data.model}")
     click.echo('可用模型：' + _model_lines(m['alias'] for m in available_models(pm.data.backend)))
     click.echo(f"推理強度：{effort_label(settings.effort)}")
@@ -1297,11 +1321,10 @@ def model_show(project):
 
 
 @model.command('set')
-@click.option('--backend', '-b', default=None, type=click.Choice(sorted(llm.BACKENDS)),
-              help="Backend; when it differs from the project's and --model is not given, "
-                   "that backend's default model is taken")
+@_provider_option("Model provider; when it differs from the project's and --model is not given, "
+                  "that provider's default model is taken")
 @click.option('--model', '-m', 'model_name', default=None,
-              help="Model: one of the backend's models")
+              help="Model: one of the provider's models")
 @click.option('--effort', '-e', default=None,
               help="Reasoning effort: one of the model's levels (model show lists them); "
                    "a stored level the new model does not take goes back to the default")
@@ -1310,10 +1333,10 @@ def model_show(project):
                    "for translation and glossary extract")
 @click.option('--project', '-p', default=None, help='Project directory path')
 def model_set(backend, model_name, effort, timeout, project):
-    """Set the backend, model, reasoning effort and/or call timeout used by
+    """Set the provider, model, reasoning effort and/or call timeout used by
     later runs and glossary extract."""
     if backend is None and model_name is None and effort is None and timeout is None:
-        raise click.UsageError("請指定 --backend/-b、--model/-m、--effort/-e 或 --timeout/-t（可合併）")
+        raise click.UsageError("請指定 --provider/-b、--model/-m、--effort/-e 或 --timeout/-t（可合併）")
     project_dir = _find_project(project)
     if not project_dir:
         click.echo("找不到專案。")
@@ -1327,7 +1350,7 @@ def model_set(backend, model_name, effort, timeout, project):
     except ProjectLockedError as e:
         click.echo(str(e))
         sys.exit(1)
-    click.echo(f"已設定模型：{pm.data.model}（{pm.data.backend or llm.default_backend().name}）")
+    click.echo(f"已設定模型：{pm.data.model}（{pm.call_settings().provider}）")
     click.echo(_settings_line(pm))
 
 
@@ -1341,7 +1364,7 @@ def model_set(backend, model_name, effort, timeout, project):
 @click.option('--json', 'as_json', is_flag=True, default=False, help='Print the numbers as JSON')
 def stats(project, since, run_id, as_json):
     """Summarize the project's event record (log/events.jsonl): model calls,
-    retries, failures, durations and tokens per backend/model/effort, and runs."""
+    retries, failures, durations and tokens per provider/model/effort, and runs."""
     project_dir = _find_project(project)
     if not project_dir:
         click.echo("找不到專案。")

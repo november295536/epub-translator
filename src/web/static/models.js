@@ -1,64 +1,74 @@
-// Choosing a model and its reasoning effort in a select (the pages that
-// have no project settings to read them from).
+// Choosing a provider, one of its models and the reasoning effort: the state
+// behind the three selects of _model_choice.html.
 
-// The models ({backend, alias, ...}) in groups of backend and family (the
-// alias up to its first '-'), in list order
-function groupModels(models) {
-    const groups = [];
-    for (const m of models) {
-        const dash = m.alias.indexOf('-');
-        const label = dash > 0 ? m.backend + '：' + m.alias.slice(0, dash) : m.backend;
-        let group = groups.find(g => g.label === label);
-        if (!group) groups.push(group = { label, models: [] });
-        group.models.push(m);
-    }
-    return groups;
-}
-
-// The effort to use after a change of the model: the same one when the
-// model takes it, else its lowest level; null when it takes none
-function effortFor(model, effort) {
-    const efforts = model ? model.efforts : [];
-    return efforts.includes(effort) ? effort : (efforts[0] || null);
-}
-
-// The model the translation will use: `backends` as in GET .../model,
-// `current` {backend, model, effort}
-function translationChoice(backends, current) {
+// `providers` as in the API ([{name, label, default_model, models}]);
+// `current` {backend, model, effort}, `backend` being the provider's name.
+// `images`: only models that take images will do; `preferred` {model, effort}:
+// what a change of the provider picks, when it has it; `onPick` is told what
+// the user changed.
+function modelChoice(providers, current, { images = false, preferred = {}, onPick = () => {} } = {}) {
     return {
-        models: backends.flatMap(b => b.models.map(m => ({ ...m, backend: b.name, key: b.name + '/' + m.alias }))),
-        key: current.backend + '/' + current.model,
-        effort: current.effort,
+        providers: providers.map(p => {
+            const models = p.models.filter(m => m.images || !images);
+            return { ...p, models, reason: models.length ? '' : '目前不支援圖片' };
+        }),
+        ...current,
 
-        groups() { return groupModels(this.models); },
-        model() { return this.models.find(m => m.key === this.key); },
-        efforts() { return this.model() ? this.model().efforts : []; },
-        pick(key) {
-            this.key = key;
-            this.effort = effortFor(this.model(), this.effort);
+        provider() { return this.providers.find(p => p.name === this.backend); },
+        // undefined for a stored model the provider no longer lists
+        info() { return this.provider().models.find(m => m.alias === this.model); },
+        efforts() { return this.info() ? this.info().efforts : []; },
+
+        // The provider's models by family (the first word of the label)
+        groups() {
+            const groups = [];
+            for (const m of this.provider().models) {
+                const label = m.alias.includes('-') ? m.label.split(/[ -]/)[0] : this.provider().label;
+                let group = groups.find(g => g.label === label);
+                if (!group) groups.push(group = { label, models: [] });
+                group.models.push(m);
+            }
+            return groups;
         },
-        // for the `translation` of a request
+
+        pickProvider(name) {
+            this.backend = name;
+            const { models, default_model } = this.provider();
+            this.pickModel(models.some(m => m.alias === preferred.model) ? preferred.model : default_model);
+        },
+        pickModel(alias) {
+            this.model = alias;
+            const efforts = this.efforts();
+            const effort = preferred.effort || 'low';  // as the server: the level is kept while the model takes it
+            if (!efforts.includes(this.effort)) this.effort = efforts.includes(effort) ? effort : efforts[0] || null;
+            onPick({ backend: this.backend, model: alias });
+        },
+        pickEffort(level) {
+            this.effort = level;
+            onPick({ effort: level });
+        },
+
+        text() {
+            const info = this.info();
+            return [this.provider().label, info ? info.label : this.model, this.effort].filter(Boolean).join('，');
+        },
+        // for the `translation` of a request; null: a model that is not offered
         value() {
-            const model = this.model();
-            return model ? { backend: model.backend, model: model.alias, effort: this.effort } : null;
+            return this.info() ? { backend: this.backend, model: this.model, effort: this.effort } : null;
         },
     };
 }
 
-// The models that rebuild and check the pages of a PDF: `models` as in GET
-// /api/conversion/models, `current` the settings with rebuild_model, ...
-function pageModels(models, { rebuild_model, rebuild_effort, check_model, check_effort }) {
-    return {
-        models: models.map(m => ({ ...m, backend: 'copilot-sdk' })),
-        settings: { rebuild_model, rebuild_effort, check_model, check_effort },
+// The choices for the two roles of a PDF page, {rebuild, check}, from
+// conversion settings (rebuild_provider, rebuild_model, ...)
+function pageModels(providers, settings, defaults) {
+    const role = (from, name) => ({ backend: from[name + '_provider'], model: from[name + '_model'], effort: from[name + '_effort'] });
+    return Object.fromEntries(['rebuild', 'check'].map(name =>
+        [name, modelChoice(providers, role(settings, name), { images: true, preferred: role(defaults, name) })]));
+}
 
-        model(role) { return this.models.find(m => m.alias === this.settings[role + '_model']); },
-        efforts(role) { return this.model(role) ? this.model(role).efforts : []; },
-        pick(role, alias) {
-            this.settings[role + '_model'] = alias;
-            this.settings[role + '_effort'] = effortFor(this.model(role), this.settings[role + '_effort']);
-        },
-        // whether anything differs from the settings `other`
-        changed(other) { return Object.keys(this.settings).some(key => this.settings[key] !== other[key]); },
-    };
+// ... and back
+function pageSettings(roles) {
+    return Object.fromEntries(Object.entries(roles).flatMap(([name, choice]) => [
+        [name + '_provider', choice.backend], [name + '_model', choice.model], [name + '_effort', choice.effort]]));
 }

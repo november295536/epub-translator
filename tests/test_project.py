@@ -1114,30 +1114,30 @@ class TestSelectModel:
         assert self._state(pm) == (None, 'sonnet')
 
     def test_own_backend_alone_is_nothing(self, pm):
-        assert pm.select_model('claude-cli', None) is False
+        assert pm.select_model('claude', None) is False
         assert self._state(pm) == (None, 'sonnet')
 
     def test_own_backend_with_a_model_is_not_stored(self, pm):
-        assert pm.select_model('claude-cli', 'haiku') is True
+        assert pm.select_model('claude', 'haiku') is True
         assert self._state(pm) == (None, 'haiku')
 
     def test_new_backend_takes_its_default_model(self, pm):
         import src.llm as llm
-        copilot = llm.backend_for('copilot-cli')
-        assert pm.select_model('copilot-cli', None) is True
-        assert self._state(pm) == ('copilot-cli', copilot.default_model)
+        copilot = llm.backend_for('copilot')
+        assert pm.select_model('copilot', None) is True
+        assert self._state(pm) == ('copilot', copilot.default_model)
         # its own backend now: a model is checked against its models
         with pytest.raises(ValueError):
             pm.select_model(None, 'sonnet')
         assert pm.select_model(None, copilot.list_models()[-1].alias) is True
-        assert self._state(pm) == ('copilot-cli', copilot.list_models()[-1].alias)
+        assert self._state(pm) == ('copilot', copilot.list_models()[-1].alias)
 
     @pytest.mark.parametrize('backend, model, message', [
         (None, 'nope', '無效的模型：nope，可用模型：sonnet, opus, haiku'),
-        ('copilot-cli', 'sonnet', None),
-        ('nope', None, "unknown backend: 'nope'"),
-        ('nope', 'sonnet', "unknown backend: 'nope'"),
-        (1, 'sonnet', 'unknown backend: 1'),
+        ('copilot', 'sonnet', None),
+        ('nope', None, '無效的供應商：nope，可用：copilot, claude'),
+        ('nope', 'sonnet', '無效的供應商：nope，可用：copilot, claude'),
+        (1, 'sonnet', '無效的供應商：1，可用：copilot, claude'),
     ])
     def test_refused_changes_nothing(self, pm, backend, model, message):
         with pytest.raises(ValueError) as e:

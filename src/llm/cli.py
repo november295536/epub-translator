@@ -39,11 +39,11 @@ UNKNOWN_OPTION_PATTERN = re.compile(r'unknown option|unrecogni[sz]ed (?:option|a
                                     re.IGNORECASE)
 
 # Replaces the CLI's own (coding agent) system prompt in every CLI backend:
-# Claude through --system-prompt, Copilot through its plugin (copilot_cli.py)
+# Claude through --system-prompt, Copilot as the session's system message
 SYSTEM_PROMPT = '你是一位專業的英文翻譯。'
 
 # A request with images on a backend that cannot send them
-IMAGES_NEED_SDK_MESSAGE = '圖片輸入需要 copilot-sdk 後端（此後端不傳送圖片）'
+IMAGES_UNSUPPORTED_MESSAGE = '目前不支援圖片'
 
 # Start errors caused by a temporary shortage of system resources
 RESOURCE_ERRNOS = (errno.EAGAIN, errno.ENOMEM, errno.EMFILE, errno.ENFILE)
@@ -178,15 +178,10 @@ def flatten_prompt(request: LLMRequest) -> str:
 class CLIBackend:
     """Owns process start, timeout, cancellation, environment and working
     directory. Subclasses supply build_command, parse_output,
-    classify_error, list_models, default_model and auth_hint."""
+    classify_error, list_models, default_model and label."""
 
     # Environment variables removed before starting the program
     env_remove = ()
-
-    def redact(self, text: str) -> str:
-        """Output kept for the diagnostics, with what must not be kept
-        removed (subclasses; the base class keeps everything)."""
-        return text
 
     def environment(self) -> dict:
         return {k: v for k, v in os.environ.items() if k not in self.env_remove}
@@ -202,7 +197,7 @@ class CLIBackend:
             if cancel.is_set():
                 raise CancelledError('cancelled')
             # No CLI backend passes images: every such call would fail alike
-            raise BackendUnavailableError(f'{self.name}: {IMAGES_NEED_SDK_MESSAGE}')
+            raise BackendUnavailableError(f'{self.label} {IMAGES_UNSUPPORTED_MESSAGE}')
         prompt = flatten_prompt(request)
         cmd = self.build_command(prompt, request)
         try:
@@ -212,7 +207,7 @@ class CLIBackend:
         except subprocess.TimeoutExpired as e:
             # What the program wrote before it hung, for the diagnostics
             raise CallTimeoutError(f'{self.name} timed out after {request.timeout:g} s',
-                                 raw=self.redact(_text(e.output) + _text(e.stderr))[:KEPT_OUTPUT_CHARS])
+                                 raw=(_text(e.output) + _text(e.stderr))[:KEPT_OUTPUT_CHARS])
         except OSError as e:
             message = f'{self.name} could not be started: {str(e)[:ERROR_CHARS]}'
             if isinstance(e, (FileNotFoundError, PermissionError)) or e.errno == errno.ENOEXEC:
@@ -226,7 +221,7 @@ class CLIBackend:
             raise LLMError(message)
         error = self.classify_error(result, prompt)
         if error is not None:
-            error.raw = self.redact(_text(result.stdout) + _text(result.stderr))[:KEPT_OUTPUT_CHARS]
+            error.raw = (_text(result.stdout) + _text(result.stderr))[:KEPT_OUTPUT_CHARS]
             raise error
         return self.parse_output(result, request)
 

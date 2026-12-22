@@ -125,7 +125,7 @@ const STRUCTURE_SOURCES = { outline: '取自 PDF 書籤', contents: '取自目�
 const FILTERS = { all: '全部', flagged: '有疑問', person: '你看過', blank: '空白頁' };
 const FILTER_STATUSES = { flagged: ['disputed', 'failed'], person: ['edited', 'approved'], blank: ['blank'] };
 
-function conversionPage(base, projectUrl, data, translation, models) {
+function conversionPage(base, projectUrl, data, providers, defaults) {
     return {
         c: data,          // as GET .../conversion
         filter: 'all',
@@ -133,8 +133,8 @@ function conversionPage(base, projectUrl, data, translation, models) {
         error: '',
         waitUntil: 0,     // end of a rate-limit wait
         startTranslation: true,
-        choice: translationChoice(translation, data.translation),
-        roles: pageModels(models, data.settings || {}),
+        choice: modelChoice(providers, data.translation),
+        roles: pageModels(providers, data.settings, defaults),
         source: null,
         refreshTimer: null,
         refreshing: false,
@@ -228,7 +228,7 @@ function conversionPage(base, projectUrl, data, translation, models) {
 
         start() {
             return this.run(async () => {
-                const body = this.modelsChanged() ? { settings: { ...this.roles.settings } } : {};
+                const body = this.modelsChanged() ? { settings: pageSettings(this.roles) } : {};
                 this.setTask((await conversionRequest(base + '/start', 'POST', body)).task);
                 Object.assign(this.c.settings, body.settings);
                 this.follow();
@@ -237,7 +237,7 @@ function conversionPage(base, projectUrl, data, translation, models) {
 
         // The models can change while nothing runs (e.g. one became unavailable)
         canChangeModels() { return !this.running() && !this.c.locked; },
-        modelsChanged() { return this.roles.changed(this.c.settings); },
+        modelsChanged() { return Object.entries(pageSettings(this.roles)).some(([key, value]) => value !== this.c.settings[key]); },
 
         pause() {
             return this.run(async () => {
@@ -339,11 +339,8 @@ function conversionPage(base, projectUrl, data, translation, models) {
             return `第 ${page.n} 頁，${redo ? '重做中' : waiting ? '等著重做' : PAGE_STATUS[page.status]}`;
         },
 
-        modelText(role) {
-            const { [role + '_model']: model, [role + '_effort']: effort } = this.c.settings;
-            const known = models.find(m => m.alias === model);
-            return (known ? known.label : model) + (effort ? '，' + effort : '');
-        },
+        // The stored one, whatever the selects show
+        modelText(role) { return pageModels(providers, this.c.settings, defaults)[role].text(); },
 
         structureText() {
             const { kind, headings } = this.c.structure;

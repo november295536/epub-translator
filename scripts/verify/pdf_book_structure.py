@@ -15,7 +15,7 @@ with an arabic page number, the PDF pages within 40 of it whose text (the
 text layer) starts with the entry's title words; the most common difference
 wins (`offset` = PDF page - printed page).
 
-Makes REAL model calls through copilot-sdk when there is no outline. Writes
+Makes REAL model calls through the Copilot SDK when there is no outline. Writes
 the structure to `--out` (it holds the book's headings: scratch only, never
 commit); prints numbers only.
 

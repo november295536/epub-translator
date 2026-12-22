@@ -23,7 +23,7 @@ from src.llm import CancelledError, Image, Message
 from src.pdf.calls import Caller, RunStopped
 from src.pdf.probe import serialized
 from src.pdf.readings import DIFF_LIST_MAX, docling_page_html, docling_page_text, text_layer, word_diff
-from src.pdf.settings import PAGE_KEYS
+from src.pdf.settings import page_settings, role_call
 from src.pdf.structure import page_label, parse_issues, prompt_entries
 from src.pdf.workdir import WorkDir
 from src.pdf.xhtml import TAG_LIST, clean_reply, shape_problems
@@ -189,7 +189,7 @@ def page_input(work: WorkDir, doc, docling: dict | None, probe: dict, structure:
 
 
 def inputs_digest(pi: PageInput, settings: dict) -> str:
-    data = {'prompt': PROMPT_VERSION, 'settings': {k: settings[k] for k in PAGE_KEYS},
+    data = {'prompt': PROMPT_VERSION, 'settings': page_settings(settings),
             'png': pi.png_sha256, 'layer': pi.layer, 'docling': pi.docling, 'label': pi.label,
             'entries': pi.entries, 'figures': pi.figures}
     return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False).encode('utf-8')).hexdigest()
@@ -285,7 +285,7 @@ def convert_page(pi: PageInput, settings: dict, caller: Caller, digest: str) -> 
     if pi.note:
         record['note'] = pi.note
     messages = [Message('user', REBUILD.format(images=image_line, hints=legend) + f'\n{body}\n{note}')]
-    rebuild = dict(model=settings['rebuild_model'], effort=settings['rebuild_effort'])
+    rebuild = role_call(settings, 'rebuild')
 
     reply = caller.call(kind='rebuild', segment=segment, messages=messages, images=images, log=log,
                         parse=_gate, retry_unusable=False, **rebuild)
@@ -310,9 +310,8 @@ def convert_page(pi: PageInput, settings: dict, caller: Caller, digest: str) -> 
     if settings['diff_list']:
         note, record['diff'] = _diff_note(pi, rebuilt)
         check_prompt += note
-    checked = caller.call(kind='check', segment=segment, model=settings['check_model'],
-                          effort=settings['check_effort'], messages=[Message('user', check_prompt)],
-                          images=images[:1], log=log, parse=parse_issues)
+    checked = caller.call(kind='check', segment=segment, messages=[Message('user', check_prompt)],
+                          images=images[:1], log=log, parse=parse_issues, **role_call(settings, 'check'))
     if checked is None:
         record['status'] = 'disputed'
         record['issues'] = [{'kind': 'check_failed', 'found': '', 'expected': '', 'where': 'no usable check reply'}]

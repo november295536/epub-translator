@@ -18,6 +18,7 @@ from src.llm import Image, Message
 from src.pdf.calls import Caller
 from src.pdf.extract import render_png
 from src.pdf.probe import MUPDF_LOCK, serialized
+from src.pdf.settings import role_call
 
 STRUCTURE_VERSION = 1
 # Contents pages are looked for among the first this many pages
@@ -175,23 +176,22 @@ def build(doc, texts: list[str], work, settings: dict, caller: Caller, progress=
     images = [Image(_png(work, doc, p, settings['dpi']), 'image/png') for p in range(first, last + 1)]
     reading = '\n\n'.join(texts[p - 1] for p in range(first, last + 1))
     messages = [Message('user', BUILD + f'\nMACHINE READING:\n{reading}\n')]
-    model, effort = settings['rebuild_model'], settings['rebuild_effort']
-    built = caller.call(kind='structure', segment=None, model=model, effort=effort, messages=messages,
-                        images=images, log=log, parse=parse_entries)
+    rebuild = role_call(settings, 'rebuild')
+    built = caller.call(kind='structure', segment=None, messages=messages,
+                        images=images, log=log, parse=parse_entries, **rebuild)
     if built is None:
         raise StructureError('the contents pages gave no usable structure (see events.jsonl)')
     raw = built.value
     check_messages = [Message('user', CHECK + '\n' + json.dumps({'entries': raw}, ensure_ascii=False))]
-    checked = caller.call(kind='structure_check', segment=None, model=settings['check_model'],
-                          effort=settings['check_effort'], messages=check_messages, images=images, log=log,
-                          parse=parse_issues)
+    checked = caller.call(kind='structure_check', segment=None, messages=check_messages, images=images,
+                          log=log, parse=parse_issues, **role_call(settings, 'check'))
     issues = checked.value if checked else None
     fixed = False
     if issues:
         messages += [Message('assistant', built.text),
                      Message('user', FIX.format(issues=json.dumps(issues, ensure_ascii=False, indent=0)))]
-        reply = caller.call(kind='structure_fix', segment=None, model=model, effort=effort, messages=messages,
-                            images=images, log=log, parse=parse_entries)
+        reply = caller.call(kind='structure_fix', segment=None, messages=messages,
+                            images=images, log=log, parse=parse_entries, **rebuild)
         if reply is not None:
             raw, fixed = reply.value, True
     entries = _normalise(raw)
@@ -229,9 +229,8 @@ def _find_with_model(doc, settings: dict, caller: Caller, log: list) -> list[int
             return None, 'unusable_reply'
         return sorted(p for p in pages if 1 <= p <= count), None
 
-    reply = caller.call(kind='structure', segment=None, model=settings['rebuild_model'],
-                        effort=settings['rebuild_effort'], messages=[Message('user', FIND.format(count=count))],
-                        images=images, log=log, parse=parse)
+    reply = caller.call(kind='structure', segment=None, messages=[Message('user', FIND.format(count=count))],
+                        images=images, log=log, parse=parse, **role_call(settings, 'rebuild'))
     if reply is None:
         # not "no contents": nothing is decided (or cached) without a reply
         raise StructureError('finding the contents pages gave no usable reply (see events.jsonl)')

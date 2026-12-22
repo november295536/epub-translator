@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phase 12 check: the Copilot SDK backend (copilot-sdk) against the real runtime.
+"""Phase 12 check: the Copilot SDK backend (`copilot`) against the real runtime.
 
 Makes REAL model calls (they count against the Copilot quota); run it only
 on purpose. Every prompt is invented (no book text). All calls go through
@@ -252,9 +252,9 @@ def main(argv=None) -> int:
                         help='Timeout of the timed-out call (default %(default)s s; the model call '
                              'must have started by then)')
     args = parser.parse_args(argv)
-    if args.level not in effort_levels('copilot-sdk', args.effort_model):
+    if args.level not in effort_levels('copilot', args.effort_model):
         parser.error(f'{args.effort_model} does not take {args.level}')
-    if effort_levels('copilot-sdk', args.model):
+    if effort_levels('copilot', args.model):
         parser.error(f'--model must take no effort level (step 1 uses it); {args.model} takes some')
 
     watch = Watch().install()

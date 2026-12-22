@@ -202,8 +202,7 @@ class RunEvents:
 
 def settings_fields(settings) -> dict:
     """The run_start fields of a project's CallSettings."""
-    import src.llm as llm
-    return {'backend': settings.backend or llm.default_backend().name,
+    return {'backend': settings.provider,
             'model': settings.model, 'effort': settings.effort,
             'timeout': settings.timeout}
 

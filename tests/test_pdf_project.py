@@ -287,9 +287,9 @@ def test_init_web_and_generate_share_one_creation_function(tmp_path, monkeypatch
     calls = []
     real = create_mod.create_project
 
-    def spy(project_dir, epub_file):
+    def spy(project_dir, epub_file, *choice):
         calls.append(os.path.basename(os.path.normpath(project_dir)))
-        return real(project_dir, epub_file)
+        return real(project_dir, epub_file, *choice)
     monkeypatch.setattr(create_mod, 'create_project', spy)
     epub = os.path.join(converted, 'conversion', 'book.epub')
 
@@ -323,7 +323,7 @@ def test_web_create_with_an_unreadable_book_leaves_no_directory(tmp_path):
 @pytest.fixture
 def cli_env(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(pipeline, 'make_backend', lambda: FakeBackend(responder=pf.responder()))
+    monkeypatch.setattr(pipeline, 'make_backend', lambda _provider: FakeBackend(responder=pf.responder()))
     from translate import cli
     return cli
 
@@ -411,8 +411,8 @@ def test_generate_again_keeps_the_translation_settings(converted):
     pm = ProjectManager(converted)
     pm.load()
     assert pm.data.brief is None                               # first creation: the conversion's backend
-    assert (pm.data.backend, pm.data.model) == ('copilot-sdk', 'claude-sonnet-5.5')
-    pm.select_model('copilot-sdk', 'gpt-6.2-sol', effort='high', timeout=600)
+    assert (pm.data.backend, pm.data.model) == ('copilot', 'gpt-6.2-sol')
+    pm.select_model('copilot', 'gpt-6.2-sol', effort='high', timeout=600)
     pm.set_brief('A field guide.')
     pm.save()
     pp.convert(converted, redo={1}, backend=FakeBackend(responder=pf.responder()))
@@ -420,7 +420,7 @@ def test_generate_again_keeps_the_translation_settings(converted):
     pm = ProjectManager(converted)
     pm.load()
     assert (pm.data.backend, pm.data.model, pm.data.effort, pm.data.timeout, pm.data.brief) == \
-        ('copilot-sdk', 'gpt-6.2-sol', 'high', 600, 'A field guide.')
+        ('copilot', 'gpt-6.2-sol', 'high', 600, 'A field guide.')
     assert all(s.status == SegmentStatus.PENDING for s in pm.data.segments if not s.passthrough)
 
 

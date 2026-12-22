@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 
-{% from "_model_choice.html" import page_model_choice, translation_choice %}
+{% from "_model_choice.html" import model_choice, page_model_choice %}
 
 {% block title %}新增一本書 - 書籍翻譯{% endblock %}
 {% block page_class %}page-narrow{% endblock %}
@@ -46,15 +46,15 @@
             <form class="new-form" @submit.prevent="createProject()">
                 <h1>新增一本書</h1>
 
-                {# One block per kind of book. An EPUB has no options: model and
-                   brief are set on its translation page. #}
+                {# One block per kind of book #}
                 <template x-if="book.kind === 'epub'">
-                    <div>
+                    <div class="new-options">
                         <dl class="facts">
                             <div><dt>書名</dt><dd class="book-text" x-text="book.title"></dd></div>
                             <div><dt>作者</dt><dd x-text="book.author"></dd></div>
                         </dl>
-                        <p class="muted">建立之後會先停在翻譯頁：可以選模型、寫書籍簡介、整理術語表，再開始翻譯。</p>
+                        {{ model_choice('choice', 'translation', '翻譯模型') }}
+                        <p class="muted">建立之後會先停在翻譯頁：可以寫書籍簡介、整理術語表，再開始翻譯。模型之後也能換。</p>
                         <p class="notice" x-show="book.project_exists">
                             <b>書架上已經有同名的書</b>建立之後會取代它，原有的譯文會消失。
                         </p>
@@ -85,7 +85,7 @@
                             </label>
                         </fieldset>
                         <template x-if="after === 'translate'">
-                            <div>{{ translation_choice() }}
+                            <div>{{ model_choice('choice', 'translation', '翻譯模型') }}
                                 <p class="field-note">開始翻譯後，頁面和結構就不能再改。</p></div>
                         </template>
                         <details class="more">
@@ -128,11 +128,11 @@ function newBook() {
         error: '',
         book: null,  // {kind, path, filename, size, ...the file's metadata}
         title: '',
+        choice: modelChoice({{ providers|tojson }}, {{ translation_default|tojson }}),
         // the rest: a PDF's options
         author: '',
         projectName: '',
         after: 'review',
-        choice: translationChoice({{ translation_backends|tojson }}, {{ translation_default|tojson }}),
         roles: null,  // the models that convert pages (a pageModels)
         workersMax: 20,
         settings: {},
@@ -178,7 +178,7 @@ function newBook() {
             const res = await fetch('/api/conversion/models');
             if (!res.ok) throw new Error('無法讀取轉換用的模型');
             const data = await res.json();
-            this.roles = pageModels(data.models, data.defaults);
+            this.roles = pageModels(data.providers, data.defaults, data.defaults);
             this.workersMax = data.workers_max;
             this.settings = { workers: data.defaults.workers, pages: '', toc_pages: '' };
         },
@@ -190,14 +190,14 @@ function newBook() {
 
         // The body of the request that makes the project
         request() {
-            if (this.book.kind === 'epub') return { epub_path: this.book.path };
+            if (this.book.kind === 'epub') return { epub_path: this.book.path, translation: this.choice.value() };
             const { pages, toc_pages, workers } = this.settings;
             return {
                 epub_path: this.book.path,
                 project_name: this.projectName,
                 after: this.after,
                 // an empty field is the default
-                settings: { ...this.roles.settings, title: this.title, author: this.author, workers: workers || null,
+                settings: { ...pageSettings(this.roles), title: this.title, author: this.author, workers: workers || null,
                             pages: pages.trim() || null, toc_pages: toc_pages.trim() || null },
                 ...(this.after === 'translate' ? { translation: this.choice.value() } : {}),
             };

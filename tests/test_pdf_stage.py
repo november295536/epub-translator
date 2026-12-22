@@ -36,7 +36,7 @@ SETTINGS = merge(None, {'workers': 2})
 
 def caller(backend, tmp_path=None, cancel=None):
     events = PdfEvents(str(tmp_path / 'events.jsonl')) if tmp_path else None
-    return Caller(backend, events, 900, cancel or threading.Event())
+    return Caller(lambda _provider: backend, events, 900, cancel or threading.Event())
 
 
 # ---------------------------------------------------------------- gate
@@ -196,7 +196,7 @@ def test_structure_from_contents_pages_is_checked_and_fixed(tmp_path):
     assert [e['title'] for e in s['entries']] == ['Chapter One', 'Chapter Two']
     # Printed page 1 is PDF page 2 ("Chapter One" starts it): offset 1
     assert s['offset'] == 1 and [e['pdf_page'] for e in s['entries']] == [2, 5]
-    assert [r.model for r in fake.requests] == ['claude-opus-5.5', 'gpt-6.2-sol', 'claude-opus-5.5']
+    assert [r.model for r in fake.requests] == ['claude-opus-5.6', 'gpt-6.2-sol', 'claude-opus-5.6']
     assert all(len(r.images) == 1 for r in fake.requests)
     kinds = [json.loads(line)['kind'] for line in open(tmp_path / 'events.jsonl')]
     assert kinds == ['structure', 'structure_check', 'structure_fix']
@@ -252,7 +252,7 @@ def test_page_rebuild_check_fix(tmp_path):
     # The page and its neighbours to the rebuild (page first), the page alone to the check
     assert [i.data for i in rebuild.images] == [pf._png(color=(n, n, n)) for n in (2, 1, 3)]
     assert len(check.images) == 1 and len(fix.images) == 3
-    assert (rebuild.model, check.model) == ('claude-opus-5.5', 'gpt-6.2-sol')
+    assert (rebuild.model, check.model) == ('claude-opus-5.6', 'gpt-6.2-sol')
     assert 'BOOK STRUCTURE' in rebuild.messages[0].content
     assert 'EXPECTED ON THIS PAGE: [{"level": 2, "title": "Chapter One"' in rebuild.messages[0].content
     # The word-difference list: a reading has "not", the rebuild lacks it
@@ -373,7 +373,7 @@ def test_auth_error_stops_and_rate_limit_waits(tmp_path, monkeypatch):
 def test_truncated_reply_is_a_try():
     fake = FakeBackend([LLMResponse('<p>cut', 'truncated', Usage(1, 1), 'm'), '<p>a</p>'])
     log = []
-    reply = caller(fake).call(kind='rebuild', segment='p0001', model='m', effort=None, messages=[], images=[],
+    reply = caller(fake).call(kind='rebuild', segment='p0001', provider='copilot', model='m', effort=None, messages=[], images=[],
                               log=log, parse=lambda t: (t, None))
     assert reply.text == '<p>a</p>' and [e['outcome'] for e in log] == ['truncated', 'accepted']
 
@@ -502,17 +502,15 @@ def test_assembly_links_only_explicit_markers_not_exponents():
 
 # ---------------------------------------------------------------- settings
 
-def test_settings_validated_against_copilot_sdk_models():
+def test_settings_validated_against_the_providers_models():
     s = merge(None, {})
     assert (s['rebuild_model'], s['rebuild_effort'], s['check_model'], s['workers']) == (
-        'claude-opus-5.5', 'high', 'gpt-6.2-sol', 6)
+        'claude-opus-5.6', 'high', 'gpt-6.2-sol', 6)
     assert merge(s, {'pages': 'clear', 'workers': 3})['pages'] is None
-    with pytest.raises(SettingError, match='not a copilot-sdk model'):
+    with pytest.raises(SettingError, match='not a model of copilot'):
         merge(None, {'rebuild_model': 'opus'})
     with pytest.raises(SettingError, match='check effort'):
         merge(None, {'check_model': 'gemini-4-carbon', 'check_effort': 'xhigh'})
-    with pytest.raises(SettingError, match='image input'):
-        merge(None, {'check_model': 'gemini-4-argon', 'check_effort': 'low'})
     assert parse_range('7-10') == [7, 10] and parse_range('all') == 'clear'
     assert parse_pages('12,45-47') == {12, 45, 46, 47}
     with pytest.raises(SettingError):

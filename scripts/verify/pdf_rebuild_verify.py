@@ -3,7 +3,7 @@
 another vendor, one fix; how much does that leave wrong, and how many
 planted errors does the check catch?
 
-Makes REAL model calls through copilot-sdk; run it only on purpose. Needs the
+Makes REAL model calls through the Copilot SDK; run it only on purpose. Needs the
 image-capable SDK backend (PR #20) first on PYTHONPATH, PyMuPDF and poppler.
 Reuses `pdf_repair_trial` (Docling HTML of a page, the text layer listing,
 the reference of a page, the scores) and `pdf_bakeoff` from this folder. The

@@ -51,10 +51,13 @@ class Reply:
 
 
 class Caller:
-    def __init__(self, backend, events: PdfEvents | None, timeout: float, cancel: threading.Event,
+    """`backends`: the backend of a provider's name (each role of a page has
+    its own provider)."""
+
+    def __init__(self, backends: Callable[[str], object], events: PdfEvents | None, timeout: float, cancel: threading.Event,
                  notify: Callable[[str], None] | None = None,
                  observe: Callable[[str, dict], None] = lambda _event, _data: None):
-        self.backend = backend
+        self.backends = backends
         self.events = events
         self.timeout = timeout
         self.cancel = cancel
@@ -79,8 +82,8 @@ class Caller:
         if self.cancel.is_set():
             raise CancelledError('cancelled')
 
-    def call(self, *, kind: str, segment: str | None, model: str, effort: str | None,
-             messages: list[Message], images: list[Image], log: list,
+    def call(self, *, kind: str, segment: str | None, provider: str, model: str,
+             effort: str | None, messages: list[Message], images: list[Image], log: list,
              parse: Callable[[str], tuple[object, str | None]], tries: int = 2,
              retry_unusable: bool = True) -> Reply | None:
         """Call the model until `parse(reply)` gives (value, None) or `tries`
@@ -97,19 +100,19 @@ class Caller:
             request = LLMRequest(system='', messages=list(messages), model=model, timeout=self.timeout,
                                  effort=effort, images=list(images))
             started = time.monotonic()
-            entry = {'kind': kind, 'model': model}
+            entry = {'kind': kind, 'provider': provider, 'model': model}
             try:
-                response = self.backend.complete(request, self.cancel)
+                response = self.backends(provider).complete(request, self.cancel)
             except RateLimitError as e:
                 delay = resume_delay(e)
                 with self._lock:
                     self._pause_until = max(self._pause_until, time.monotonic() + delay)
-                self._record(kind, segment, model, effort, started, log, entry, request, error=e)
+                self._record(kind, segment, provider, model, effort, started, log, entry, request, error=e)
                 self.notify(f'用量上限：{delay:.0f} 秒後繼續')
                 self.observe('rate_limit', {'resume_in': delay})
                 continue
             except (AuthError, BackendUnavailableError) as e:
-                self._record(kind, segment, model, effort, started, log, entry, request, error=e)
+                self._record(kind, segment, provider, model, effort, started, log, entry, request, error=e)
                 with self._lock:
                     if self.stop_error is None:
                         self.stop_error = e
@@ -117,28 +120,28 @@ class Caller:
                 self.cancel.set()
                 raise RunStopped(e) from e
             except CancelledError as e:
-                self._record(kind, segment, model, effort, started, log, entry, request, error=e)
+                self._record(kind, segment, provider, model, effort, started, log, entry, request, error=e)
                 raise
             except LLMError as e:
                 used += 1
-                self._record(kind, segment, model, effort, started, log, entry, request, error=e)
+                self._record(kind, segment, provider, model, effort, started, log, entry, request, error=e)
                 logger.warning('%s %s: %s (%s)', kind, segment or '', type(e).__name__, e)
                 if used < tries and self.cancel.wait(BACKOFF_SECONDS[min(used - 1, len(BACKOFF_SECONDS) - 1)]):
                     raise CancelledError('cancelled') from e
                 continue
             used += 1
             if response.stop_reason != 'complete':
-                self._record(kind, segment, model, effort, started, log, entry, request, response=response,
+                self._record(kind, segment, provider, model, effort, started, log, entry, request, response=response,
                              outcome='truncated' if response.stop_reason == 'truncated' else 'refusal')
                 continue
             value, problem = parse(response.text)
-            self._record(kind, segment, model, effort, started, log, entry, request, response=response,
+            self._record(kind, segment, provider, model, effort, started, log, entry, request, response=response,
                          outcome='rejected' if problem else 'accepted', issues=[problem] if problem else None)
             if problem is None or not retry_unusable:
                 return Reply(value, response.text, problem)
         return None
 
-    def _record(self, kind, segment, model, effort, started, log, entry, request, *, response=None,
+    def _record(self, kind, segment, provider, model, effort, started, log, entry, request, *, response=None,
                 error=None, outcome=None, issues=None) -> None:
         seconds = time.monotonic() - started
         usage = response.usage if response is not None else None
@@ -148,7 +151,7 @@ class Caller:
                      tokens_out=usage.output_tokens if usage else None)
         log.append(entry)
         if self.events is not None:
-            self.events.call(kind=kind, backend='copilot-sdk', model=model, effort=effort, timeout=self.timeout,
+            self.events.call(kind=kind, backend=provider, model=model, effort=effort, timeout=self.timeout,
                              seconds=seconds, outcome=outcome, segment=segment, attempt=len(log), usage=usage,
                              issues=issues, error=error,
                              chars_in=sum(len(m.content) for m in request.messages),

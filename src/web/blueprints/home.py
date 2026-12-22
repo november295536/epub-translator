@@ -6,7 +6,7 @@ import os
 from flask import Blueprint, render_template, jsonify, current_app
 
 from src.core.project import ProjectManager
-from src.core.translator import available_backends
+from src.core.translator import available_providers
 from src.pdf import project as pdf_project
 from src.web.conversion_tasks import project_kind
 from src.web.tasks import TaskManager
@@ -91,5 +91,5 @@ def api_projects():
 @home_bp.route('/new')
 def new_project():
     """Show the page that makes a project of an uploaded book."""
-    return render_template('new_project.html', translation_backends=available_backends(),
+    return render_template('new_project.html', providers=available_providers(),
                            translation_default=pdf_project.default_translation())

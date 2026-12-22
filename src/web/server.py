@@ -61,9 +61,9 @@ def create_app(projects_dir: str | None = None) -> Flask:
     app.register_blueprint(translation_bp)
 
     @app.context_processor
-    def backend_texts():
-        # Backend-specific wording for the templates (e.g. how to sign in again)
-        return {'auth_hint': llm.default_backend().auth_hint}
+    def provider_labels():
+        # How the providers named in JSON (statistics, log) read on a page
+        return {'provider_labels': {name: llm.provider_label(name) for name in llm.BACKENDS}}
 
     @app.errorhandler(ProjectLockedError)
     def project_locked(e):

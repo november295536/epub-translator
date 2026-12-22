@@ -11,7 +11,7 @@ stop and resume:
 5. generate (`assemble.py`, `epub_writer.py`) → the EPUB;
 6. report (`report.py`) → report.html.
 
-`pipeline.run` runs them. Model calls go through the copilot-sdk backend
+`pipeline.run` runs them. Model calls go through the provider of each role
 only (image input), via `calls.Caller`. Docling is imported lazily (only the
 extract step needs it); PyMuPDF is needed by every step that reads the PDF.
 """
