@@ -145,9 +145,11 @@ def _steps(work: WorkDir, doc, pdf_sha: str, settings: dict, forced, redo, out, 
                       or marker.get('pdf_sha256') != pdf_sha)
     if (docling_needed or marker.get('dpi') != settings['dpi'] or marker.get('figure_dpi') != settings['figure_dpi']
             or marker.get('version') != extract_step.EXTRACT_VERSION):
+        caller.check_stop()
         observe('step', {'step': 'extract'})
         try:
-            extract_step.extract(work, doc, settings, pdf_sha, docling_needed=docling_needed, progress=progress)
+            extract_step.extract(work, doc, settings, pdf_sha, docling_needed=docling_needed, progress=progress,
+                                 check_stop=caller.check_stop)
         except extract_step.ExtractError as e:
             raise ConversionError(str(e)) from e
     caller.check_stop()

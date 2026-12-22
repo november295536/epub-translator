@@ -437,6 +437,8 @@ function pageReview(base, pageUrl, overviewUrl, data) {
         flagged() { return ['disputed', 'failed'].includes(this.p.status); },
         // Kept (edited, approved) but its last redo failed
         redoFailed() { return !this.flagged() && this.p.issues.some(i => i.kind === 'redo_failed'); },
+        // Nothing left to approve: no failed or waiting redo either
+        approved() { return this.p.status === 'approved' && !this.redoFailed() && !this.p.redo_waiting; },
         reasons() {
             return pageReasons(this.redoFailed()
                 ? { issues: this.p.issues.filter(i => i.kind === 'redo_failed').slice(-1) } : this.p);
@@ -568,6 +570,22 @@ function structureEditor(base, data, overviewUrl) {
                 e.preventDefault();
                 e.returnValue = '';
             });
+            if (this.running()) this.follow();
+        },
+
+        // As in the page editor: nothing can be saved while a conversion runs
+        running() { return this.s.task.state === 'running' || this.s.task.ending; },
+
+        follow() {
+            const take = task => {
+                this.s.task = task;
+                if (!this.running()) window.location.reload();  // the run may have made the structure
+            };
+            followConversion(base, {
+                snapshot: d => take(d.task),
+                state: take,
+                lost: () => setTimeout(() => this.follow(), 3000),
+            });
         },
 
         entries() {
@@ -589,7 +607,7 @@ function structureEditor(base, data, overviewUrl) {
         remove(i) { this.rows.splice(i, 1); },
 
         async save() {
-            if (this.busy) return;
+            if (this.busy || this.running()) return;
             this.busy = true;
             this.error = this.done = '';
             try {

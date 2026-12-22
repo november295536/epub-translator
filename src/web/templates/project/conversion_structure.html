@@ -11,7 +11,8 @@
         </div>
         <a class="btn btn-outline" href="{{ overview }}">所有頁面</a>
     </div>
-    {% if data.locked %}<p class="panel-line">已經開始翻譯，結構鎖定，只能看。</p>{% endif %}
+    {% if data.locked %}<p class="panel-line">已經開始翻譯，結構鎖定，只能看。</p>{% else %}
+    <p class="panel-line" x-show="running()" x-cloak>轉換正在進行，現在只能看。先暫停轉換，或等它結束，才能修改結構。</p>{% endif %}
     <p class="notice" role="alert" x-show="error" x-cloak><b>沒有完成</b><span x-text="error"></span></p>
     <div class="panel-line" role="status" x-show="done && !dirty()" x-cloak>
         <span x-text="done === 'stale' ? '已儲存。頁面要照新的結構重新轉換，才能生成 EPUB。' : '結構沒有變更。'"></span>
@@ -19,7 +20,7 @@
     </div>
 
     <p class="empty" x-show="!rows.length" x-cloak>沒有標題。轉換時會依各頁的版面判斷標題。</p>
-    <fieldset class="structure" {% if data.locked %}disabled{% endif %}>
+    <fieldset class="structure" {% if data.locked %}disabled{% else %}:disabled="running()"{% endif %}>
         <legend class="sr-only">標題清單</legend>
         <div class="structure-head muted" x-show="rows.length" aria-hidden="true">
             <span>層級</span><span>編號</span><span>標題</span><span>印刷頁碼</span><span>PDF 頁</span><span></span>
@@ -34,7 +35,7 @@
                 <input type="text" x-model="row.printed_page" aria-label="印刷頁碼" placeholder="印刷頁碼">
                 <input type="number" min="1" {% if page_count %}max="{{ page_count }}"{% endif %} x-model="row.pdf_page" aria-label="PDF 頁" placeholder="PDF 頁">
                 {% if not data.locked %}
-                <span class="structure-buttons">
+                <span class="structure-buttons" x-show="!running()">
                     <button type="button" class="btn btn-quiet" @click="add(i)" :aria-label="'在「' + row.title + '」下面新增'">下面加一項</button>
                     <button type="button" class="btn btn-quiet btn-danger" @click="remove(i)" :aria-label="'刪除「' + row.title + '」'">刪除</button>
                 </span>
@@ -43,7 +44,7 @@
         </template>
     </fieldset>
     {% if not data.locked %}
-    <div class="button-row sticky-row">
+    <div class="button-row sticky-row" x-show="!running()" x-cloak>
         <button class="btn btn-primary" @click="save()" :disabled="busy || !dirty()" x-text="busy ? '儲存中…' : '儲存結構'">儲存結構</button>
         <button class="btn btn-quiet" @click="add(-1)">在最前面加一項</button>
         <span class="muted" x-show="dirty()" x-cloak>還沒儲存</span>

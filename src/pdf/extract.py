@@ -187,13 +187,15 @@ def save_figure(doc, figure: dict, work: WorkDir, figure_dpi: int) -> None:
 
 
 def extract(work: WorkDir, doc, settings: dict, pdf_sha256: str, *, docling_needed: bool,
-            progress=None) -> None:
+            progress=None, check_stop=lambda: None) -> None:
     """Run the step: Docling (when `docling_needed`: no current docling.json),
-    page images, figures."""
+    page images, figures. `check_stop` raises when the run was cancelled
+    (while it waited for another book's Docling run)."""
     if docling_needed:
         if progress:
             progress('Docling 讀取整份 PDF…')
         with DOCLING_LOCK:
+            check_stop()
             work.write_json('docling.json', run_docling(work.source_pdf))
     if progress:
         progress('頁面圖片…')

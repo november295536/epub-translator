@@ -351,6 +351,7 @@ def _structure_data(project_name: str, project_dir: str) -> dict:
         'entries': [{key: e.get(key) for key in pdf_project.STRUCTURE_FIELDS}
                     for e in structure.get('entries') or []],
         'stage': pdf_project.stage(project_dir),
+        'task': conversions.view(project_dir),
         'locked': pdf_project.translation_started(project_dir) or TaskManager().task_active(project_name),
     }
 

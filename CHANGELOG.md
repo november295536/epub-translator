@@ -25,10 +25,14 @@ Newest first. Each pull request that changes `src/`, `translate.py` or
   segment counts as an edit: an older result of a running task is dropped.
 - A redo that was interrupted (pause, login, Ctrl-C) is taken up with its note by
   the next conversion run, web and CLI, unless the page was edited or approved in
-  between (`redo` in `conversion/state.json`). A redo never starts the
+  between (`redo` in `conversion/state.json`); with its last page settled that way
+  the project is back at the review. A redo never starts the
   translation by itself. A failed redo is also shown on an edited or approved
   page. While nothing runs, the rebuild and check models can be changed on the
   conversion page.
+- A page or contents range past the end of the PDF is refused before a project is
+  created or its settings change. The structure editor is read-only while a
+  conversion runs.
 - `translate.py review`: exported books can be downloaded when it is started with
   the default (relative) projects directory.
 - The translation page shows the progress of every chapter and opens its event

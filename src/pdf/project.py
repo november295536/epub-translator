@@ -39,7 +39,7 @@ from src.core.project import (ProjectData, ProjectLock, ProjectLockedError, Proj
 from src.pdf import pipeline
 from src.pdf.pages import page_status
 from src.pdf.probe import open_pdf
-from src.pdf.settings import BACKEND, merge
+from src.pdf.settings import BACKEND, SettingError, merge
 from src.pdf.workdir import WorkDir
 from src.pdf.xhtml import clean_reply, shape_problems
 
@@ -209,10 +209,11 @@ def create(pdf_path: str, project_dir: str, overrides: dict | None = None,
     settings = merge(None, overrides or {})
     chosen = _choice(_translation_data(project_dir, translation)) if translation else None
     doc = open_pdf(pdf_path)   # not a PDF: raises before anything is written
-    locked = doc.needs_pass
+    locked, count = doc.needs_pass, 0 if doc.needs_pass else doc.page_count
     doc.close()
     if locked:
         raise PdfProjectError('PDF 有密碼保護，無法讀取')
+    _check_ranges(settings, count)
     os.makedirs(project_dir, exist_ok=True)
     with ProjectLock(project_dir):
         work = work_dir(project_dir)
@@ -242,7 +243,8 @@ def convert(project_dir: str, *, redo: set[int] | frozenset = frozenset(), note:
     missing) cannot be generated. `busy`: see _Change; `cancel`, `observe`:
     see pipeline.run. The redo pages with their note are kept in the state
     until their page record is written, and taken up by the next run when
-    this one is interrupted. `after` (None: as stored) is stored, but a redo
+    this one is interrupted; `redo_only` in the state: the run began from a
+    completed conversion only to redo pages (see _settle). `after` (None: as stored) is stored, but a redo
     sets it to `review` (a person is looking at pages), as does a run that
     leaves a failed page: its text would be missing from the translation,
     which then locks the page. `translation`: see
@@ -256,8 +258,12 @@ def convert(project_dir: str, *, redo: set[int] | frozenset = frozenset(), note:
         chosen = state.get('translation')
         if translation:
             chosen = _choice(_translation_data(project_dir, chosen, translation))
+        # Whether a cancelled redo is all that keeps the stage from `review`
+        redo_only = (not any(v is not None for v in (overrides or {}).values())
+                     and (bool(redo) if state['stage'] != 'converting' else bool(state.get('redo_only'))))
         waiting = {**(state.get('redo') or {}), **{str(p): note for p in sorted(redo)}}
         state = change.write_state(work, state, stage='converting', translation=chosen, redo=dict(waiting),
+                                   redo_only=redo_only,
                                    after='review' if redo else after or state.get('after') or 'review')
 
         def seen(event: str, data: dict) -> None:   # `page`: one at a time (run_pages' lock)
@@ -269,6 +275,7 @@ def convert(project_dir: str, *, redo: set[int] | frozenset = frozenset(), note:
                               overrides=overrides, progress=progress, backend=backend,
                               notes={int(p): n for p, n in waiting.items() if n}, cancel=cancel, observe=seen)
         change.write_state(work, state, stage='review', problems=[list(p) for p in result.problems], redo={},
+                           redo_only=False,
                            after='review' if result.pages.get('failed') else state['after'])
         return result
 
@@ -280,6 +287,23 @@ def _check_convert(work: WorkDir, redo, note: str | None, overrides: dict | None
     if redo and (min(redo) < 1 or (count is not None and max(redo) > count)):
         raise PdfProjectError(f'頁碼超出範圍：這本 PDF 有 {count or "?"} 頁')
     merge(work.read_json('settings.json'), overrides or {})   # raises SettingError
+    if any(isinstance((overrides or {}).get(key), list) for key in RANGES):
+        if count is None:   # not probed yet
+            doc = open_pdf(work.source_pdf)
+            count = doc.page_count
+            doc.close()
+        _check_ranges(overrides, count)
+
+
+RANGES = {'pages': '頁面範圍', 'toc_pages': '目錄所在頁'}
+
+
+def _check_ranges(settings: dict, count: int) -> None:
+    """SettingError for a page range past the end of the PDF."""
+    for key, label in RANGES.items():
+        value = settings.get(key)
+        if isinstance(value, list) and value[1] > count:
+            raise SettingError(f'{label} {value[0]}-{value[1]} 超出範圍：這本 PDF 有 {count} 頁')
 
 
 def check_convert(project_dir: str, *, redo: set[int] | frozenset = frozenset(), note: str | None = None,
@@ -409,11 +433,14 @@ def approve_page(project_dir: str, page: int, busy: Callable[[], bool] | None = 
 
 def _settle(work: WorkDir, state: dict, page: int, record: dict) -> None:
     """Write a page a person decided on: a redo that failed is history, and
-    one still waiting (an interrupted run) must not overwrite it."""
+    one still waiting (an interrupted run) must not overwrite it. With the
+    last one of a redo-only run cancelled the conversion is complete again."""
     record['issues'] = [i for i in record.get('issues') or [] if i.get('kind') != 'redo_failed']
     work.write_page(page, record)
     if str(page) in (state.get('redo') or {}):
-        _write_state(work, state, redo={p: n for p, n in state['redo'].items() if p != str(page)})
+        waiting = {p: n for p, n in state['redo'].items() if p != str(page)}
+        back = {'stage': 'review', 'redo_only': False} if state.get('redo_only') and not waiting else {}
+        _write_state(work, state, redo=waiting, **back)
 
 
 def _record(work: WorkDir, page: int) -> dict:
@@ -448,7 +475,7 @@ def save_structure(project_dir: str, entries: list[dict],
         elif structure.get('source') == 'inferred':
             structure['source'] = 'edited'
         work.write_json('structure.json', structure)
-        _write_state(work, state, stage='converting')
+        _write_state(work, state, stage='converting', redo_only=False)
         return structure
 
 

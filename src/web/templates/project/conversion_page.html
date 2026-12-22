@@ -71,8 +71,8 @@
             <button class="btn btn-outline" @click="redo()" :disabled="busy || running()">重做</button>
             <button class="btn btn-primary" x-show="view === 'edit' || dirty()" @click="save()" :disabled="busy || running() || !dirty()"
                     x-text="busy ? '儲存中…' : '儲存修改'"></button>
-            <button class="btn btn-primary" x-show="view === 'read' && !dirty() && p.xhtml" @click="approve()" :disabled="busy || running() || (p.status === 'approved' && !redoFailed())"
-                    x-text="p.status === 'approved' && !redoFailed() ? '已核准' : '這樣沒問題，核准'"></button>
+            <button class="btn btn-primary" x-show="view === 'read' && !dirty() && p.xhtml" @click="approve()" :disabled="busy || running() || approved()"
+                    x-text="approved() ? '已核准' : '這樣沒問題，核准'"></button>
         </div>
     </template>
 </div>

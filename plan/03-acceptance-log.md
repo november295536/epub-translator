@@ -8544,5 +8544,3 @@ REAL calls.
   stage and lock.
 - A redo whose rebuild fails loses its note.
 - A password-protected PDF is accepted at creation and fails at conversion.
-- A `--pages` range outside the PDF is stored before it is refused; run `pdf convert` again
-  with a valid `--pages`.

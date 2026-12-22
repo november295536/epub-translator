@@ -617,7 +617,7 @@ def _interrupted_redo(project, pages, note, done=()):
             written.append(data['n'])
     with pytest.raises(CancelledError):
         pp.convert(project, redo=set(pages), note=note, backend=FakeBackend(responder=answer),
-                   overrides={'workers': 1}, cancel=cancel, observe=observe)
+                   overrides={'workers': 1} if done else None, cancel=cancel, observe=observe)
     assert written == list(done)
 
 
@@ -648,3 +648,66 @@ def test_a_failed_redo_is_history_once_the_page_is_approved(converted):
     record = pp.work_dir(converted).read_page(1)
     assert record['status'] == 'approved' and [i['kind'] for i in record['issues']] == ['redo_failed']
     assert pp.approve_page(converted, 1)['issues'] == []
+
+
+# --- pull request 3 review, round 2 -------------------------------------------------------
+
+def test_the_last_cancelled_redo_goes_back_to_review(converted):
+    _interrupted_redo(converted, {2, 3}, None)
+    with pytest.raises(Exception, match='cancelled'):   # resumed and interrupted again: still only a redo
+        pp.convert(converted, backend=FakeBackend(responder=_cancelled))
+    pp.edit_page(converted, 2, '<p>Mine.</p>')
+    assert pp.stage(converted) == 'converting'
+    pp.approve_page(converted, 3)
+    assert pp.stage(converted) == 'review' and pp.read_state(converted)['redo_only'] is False
+    pp.generate(converted)
+    assert pp.stage(converted) == 'generated'
+
+
+def _cancelled(request):
+    from src.llm import CancelledError
+    raise CancelledError('cancelled')
+
+
+@pytest.mark.parametrize('before', ['settings', 'structure', 'interrupted'])
+def test_a_cancelled_redo_does_not_complete_another_conversion(converted, before):
+    from src.llm import CancelledError
+    if before == 'interrupted':   # a full conversion, then a redo during it
+        with pytest.raises(CancelledError):
+            pp.convert(converted, overrides={'check_effort': 'low'}, backend=FakeBackend(responder=_cancelled))
+        with pytest.raises(CancelledError):
+            pp.convert(converted, redo={3}, backend=FakeBackend(responder=_cancelled))
+    elif before == 'settings':
+        with pytest.raises(CancelledError):
+            pp.convert(converted, redo={3}, overrides={'check_effort': 'low'},
+                       backend=FakeBackend(responder=_cancelled))
+    else:
+        _interrupted_redo(converted, {3}, None)
+        pp.save_structure(converted, [{'level': 1, 'title': 'Other', 'label': '', 'printed_page': '', 'pdf_page': 1}])
+    pp.approve_page(converted, 3)
+    assert pp.read_state(converted)['redo'] == {} and pp.stage(converted) == 'converting'
+
+
+@pytest.mark.parametrize('key', ['pages', 'toc_pages'])
+def test_a_range_past_the_end_is_refused_before_anything_is_stored(tmp_path, key):
+    from src.pdf.settings import SettingError
+    book, project = pf.make_book(str(tmp_path / 'book.pdf')), str(tmp_path / 'projects' / 'book')
+    with pytest.raises(SettingError, match='3-6 超出範圍：這本 PDF 有 5 頁'):
+        pp.create(book, project, {key: [3, 6]})
+    assert not (tmp_path / 'projects').exists()
+    pp.create(book, project, {key: [3, 5]})
+    settings = pp.work_dir(project).file('settings.json')
+    before = open(settings).read()
+    with pytest.raises(SettingError, match='這本 PDF 有 5 頁'):   # not probed yet
+        pp.convert(project, overrides={key: [6, 6]}, backend=FakeBackend())
+    assert open(settings).read() == before and pp.read_state(project).get('redo') is None
+
+
+def test_a_range_past_the_end_is_a_usage_error(tmp_path, monkeypatch):
+    from click.testing import CliRunner
+    from translate import cli
+    book = pf.make_book(str(tmp_path / 'book.pdf'))
+    monkeypatch.chdir(tmp_path)
+    result = CliRunner().invoke(cli, ['pdf2epub', book, '--project', '--pages', '3-6'])
+    assert result.exit_code == 2 and '這本 PDF 有 5 頁' in result.output
+    assert not (tmp_path / 'projects' / 'book').exists()

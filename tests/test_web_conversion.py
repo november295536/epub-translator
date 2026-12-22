@@ -485,3 +485,12 @@ def test_exported_book_with_a_relative_projects_directory(tmp_path, monkeypatch,
     monkeypatch.chdir(tmp_path)
     relative = create_app(projects_dir='projects').test_client()
     assert relative.get('/api/projects/book/download/book.epub').data == b'x'
+
+
+# --- round 2 ------------------------------------------------------------------------------
+
+def test_a_range_past_the_end_creates_nothing(client, tmp_path, project):
+    upload = _upload(client, tmp_path)
+    answer = client.post('/api/projects', json={'epub_path': upload['path'], 'settings': {'pages': '3-6'}})
+    assert answer.status_code == 400 and '這本 PDF 有 5 頁' in answer.get_json()['error']
+    assert not os.path.exists(project)

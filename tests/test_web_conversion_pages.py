@@ -414,6 +414,37 @@ def test_a_failed_redo_is_shown_on_an_approved_page(script):
     assert len(script(code, data={**REVIEW, 'issues': issues})[1]) == 2   # a disputed page: every reason
 
 
+def test_an_approved_page_can_be_approved_again_when_its_redo_waits(script, client, converted):
+    page = {**REVIEW, 'status': 'approved', 'redo_waiting': False}
+    code = REVIEW_START + 'return c.approved();'
+    assert [script(code, data=page), script(code, data={**page, 'redo_waiting': True})] == [True, False]
+    assert 'approve()" :disabled="busy || running() || approved()"' in _html(client, PAGE + '/page/2')
+
+
+def test_structure_is_read_only_while_a_conversion_runs(script, client, backend, converted):
+    running = {**REVIEW['task'], 'state': 'running'}
+    out = script('''
+        const c = h.component(h.structureEditor('/api', h.input.data, '/all'));
+        c.init();
+        const seen = [c.running()];
+        await c.save();
+        h.sources[0].send('state', {...h.input.data.task, state: 'paused', ending: true});
+        seen.push(c.running(), window.location.href);
+        h.sources[0].send('state', {...h.input.data.task, state: 'paused', ending: false});
+        return [...seen, h.sent.length, window.location.href];''',
+        data={'entries': [], 'stage': 'converting', 'task': running})
+    assert out == [True, True, 'here', 0, 'reloaded']
+
+    fake = backend(HeldBackend({2}))
+    client.post(f'{API}/pages/2/redo', json={})
+    assert fake.held.wait(WAIT)
+    html = _html(client, PAGE + '/structure')
+    assert _data(html, 'structureData')['task']['state'] == 'running'
+    assert '<fieldset class="structure" :disabled="running()">' in html and '轉換正在進行，現在只能看' in html
+    client.post(f'{API}/pause')
+    _ended(converted)
+
+
 def test_redo_asks_before_an_unsaved_edit_is_given_up(script):
     assert script(REVIEW_START + "c.text = 'x'; await c.redo(); return [c.text, h.sent, h.confirms()];",
                   data=REVIEW, confirm=False) == ['x', [], 1]
@@ -437,8 +468,8 @@ def test_structure_editor(script):
         await c.save();
         seen.push(c.done, c.dirty(), h.sent[0][2].entries);
         c.remove(0);
-        return [...seen, c.dirty()];''', data={'entries': [entry], 'stage': 'review'},
-        replies=[[200, {'entries': [], 'stage': 'converting'}]])
+        return [...seen, c.dirty()];''', data={'entries': [entry], 'stage': 'review', 'task': REVIEW['task']},
+        replies=[[200, {'entries': [], 'stage': 'converting', 'task': REVIEW['task']}]])
     assert out == [False, 'stale', False, [
         {**entry, 'printed_page': ''},
         {'level': 2, 'label': '', 'title': 'Two', 'printed_page': '', 'pdf_page': 4}], True]
