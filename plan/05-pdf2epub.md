@@ -328,10 +328,19 @@ the last steps only.
 - **New**: a PDF upload creates the project and starts the conversion, with `after`: stop for the
   review, or generate and translate at once. The latter stops at the review when a page is
   `failed` (its text would be missing, and the translation locks the pages).
-- **Conversion**: pages by status, totals, pause / continue; per page the image beside the
-  preview (model output, sanitised), the check's issues, an XHTML editor through the shape gate,
-  redo with a note, approve; the structure as an editable list; generate, optionally starting the
-  translation; download of the EPUB. Read-only once translation started.
+- **Conversion** (`/project/<name>/conversion`, one page while it converts and for the review):
+  the pages as a grid by status with filters, progress, pause / continue, the pages that wait
+  with their reasons in plain words, the structure's summary, generate (optionally starting the
+  translation, with its model) and the EPUB's download. A failed page is named: its text would
+  be missing, and it cannot be redone after the translation started (asked again before that).
+- **Page** (`…/conversion/page/<n>`): the scan (click to enlarge) beside the preview (model
+  output, sanitised) or the XHTML editor (through the shape gate; a refused text stays), the
+  check's issues as found / expected, marked in the result where the text is found exactly once
+  (the scan has no positions, so nothing is marked there), redo with a note, approve, the
+  previous / next page that waits.
+- **Structure** (`…/conversion/structure`): an editable list (level, label, title, printed page,
+  PDF page); saving a change means every page is converted again. All read-only once
+  translation started.
 - **Task** (`src/web/conversion_tasks.py`): one per project in the server process, a thread around
   `project.convert`; a pause cancels the run (`cancel` event of `pipeline.run`) and a start
   resumes it from the page files, also after a server restart; an expired login or unavailable

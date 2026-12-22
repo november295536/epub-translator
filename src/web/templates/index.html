@@ -11,9 +11,9 @@
            @drop.prevent="over = false; take($event.dataTransfer.files[0])">
         <span class="drop-text">
             <strong>把一本英文書拖進來</strong>
-            <span x-text="busy ? '正在上傳…' : '選一個 EPUB 檔案，確認書籍資訊後就可以開始翻譯。'">選一個 EPUB 檔案，確認書籍資訊後就可以開始翻譯。</span>
+            <span x-text="busy ? '正在上傳…' : 'EPUB 直接開始翻譯；PDF（含掃描檔）會先轉成 EPUB，再接著翻譯。'">EPUB 直接開始翻譯；PDF（含掃描檔）會先轉成 EPUB，再接著翻譯。</span>
         </span>
-        <input type="file" class="sr-only" :accept="BOOK_TYPES.join(',')" :disabled="busy"
+        <input type="file" class="sr-only" :accept="Object.keys(BOOK_TYPES).join(',')" :disabled="busy"
                @change="take($event.target.files[0]); $event.target.value = ''">
         <span class="btn btn-primary">選擇檔案</span>
     </label>

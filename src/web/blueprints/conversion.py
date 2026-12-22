@@ -2,7 +2,7 @@
 and its background task (src/web/conversion_tasks.py). JSON errors: 404 no
 PDF project, 409 busy or locked (`locked: true` once translation started),
 422 a page edit the shape gate refused, 400 anything else that cannot be
-done."""
+done. Also the web pages of that stage."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import os
 from flask import Blueprint, Response, abort, current_app, jsonify, request, send_file, send_from_directory, url_for
 
 from src.core.project import SettingError as TranslationSettingError
+from src.core.translator import available_backends
 from src.epub.extractor import EPUBError
 from src.llm.copilot_sdk import CopilotSDK
 from src.pdf import project as pdf_project
@@ -20,6 +21,7 @@ from src.pdf import settings as pdf_settings
 from src.pdf.pages import page_status
 from src.pdf.pipeline import ConversionError
 from src.pdf.xhtml import preview_html
+from src.web import views
 from src.web.conversion_tasks import conversion_workers, conversions, status_counts, translating
 from src.web.tasks import TaskManager
 
@@ -151,6 +153,9 @@ def conversion_data(project_name: str, project_dir: str) -> dict:
         'page_count': info['pages'],   # of the PDF; null before the first run read it
         'pages': [{'n': n, 'status': status} for n, status in info['statuses'].items()],
         'counts': status_counts(info),
+        # why the pages that wait for the user do (the texts of their page files)
+        'flagged': [{'n': n, 'status': status, **_reasons(work.read_page(n) or {})}
+                    for n, status in info['statuses'].items() if status in FLAGGED],
         'settings': work.read_json('settings.json'),
         'structure': {'kind': info['structure'], 'headings': info['entries']},
         'problems': [{'page': page, 'message': message} for page, message in info['problems']],
@@ -158,6 +163,15 @@ def conversion_data(project_name: str, project_dir: str) -> dict:
         'after': info['after'],
         'translation': pdf_project.next_translation(project_dir),
         'epub_ready': _epub_ready(work, info['stage']),
+    }
+
+
+def _reasons(record: dict) -> dict:
+    return {
+        'issues': record.get('issues') or [],
+        'fixed': bool(record.get('fixed')),              # the issues were fixed by the model
+        'gate_problems': record.get('gate_problems') or [],   # why a failed page has no XHTML
+        'error': record.get('error'),
     }
 
 
@@ -269,11 +283,10 @@ def _page_data(project_name: str, project_dir: str, n: int) -> dict:
         'status': page_status(record or None),
         'xhtml': record.get('xhtml') or '',
         'html': preview_html(record.get('xhtml') or '', figure_url),
-        'issues': record.get('issues') or [],
-        'fixed': bool(record.get('fixed')),              # the issues were fixed by the model
-        'gate_problems': record.get('gate_problems') or [],   # why a failed page has no XHTML
-        'error': record.get('error'),
+        **_reasons(record),
         'note': record.get('note'),
+        'task': conversions.view(project_dir),
+        'flagged': flagged,
         'prev_flagged': max((p for p in flagged if p < n), default=None),
         'next_flagged': min((p for p in flagged if p > n), default=None),
         'pages': info['pages'],
@@ -390,3 +403,29 @@ def download_epub(project_name: str):
         abort(404, '還沒有依目前頁面產生的 EPUB')
     return send_file(work.file(pdf_project.BOOK_EPUB), as_attachment=True, download_name=f'{project_name}.epub',
                      mimetype='application/epub+zip')
+
+
+# --- web pages --------------------------------------------------------------------
+
+@conversion_bp.route('/project/<project_name>/conversion')
+def conversion_page(project_name: str):
+    project_dir = _project_dir(project_name)
+    return views.conversion_page('project/conversion.html', project_name, project_dir,
+                                 data=conversion_data(project_name, project_dir),
+                                 model_labels={m.alias: m.label for m in CopilotSDK().list_models()},
+                                 translation_backends=available_backends())
+
+
+@conversion_bp.route('/project/<project_name>/conversion/page/<int:n>')
+def page_review_page(project_name: str, n: int):
+    project_dir = _project_dir(project_name)
+    return views.conversion_page('project/conversion_page.html', project_name, project_dir, 'pages',
+                                 data=_page_data(project_name, project_dir, n))
+
+
+@conversion_bp.route('/project/<project_name>/conversion/structure')
+def structure_page(project_name: str):
+    project_dir = _project_dir(project_name)
+    return views.conversion_page('project/conversion_structure.html', project_name, project_dir,
+                                 data=_structure_data(project_name, project_dir),
+                                 page_count=pdf_project.page_count(pdf_project.work_dir(project_dir)))

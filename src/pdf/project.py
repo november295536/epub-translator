@@ -311,6 +311,14 @@ def _choice(data: ProjectData) -> dict:
             'effort': settings.effort}
 
 
+def default_translation() -> dict:
+    """{backend, model, effort} a first generate gives without a choice."""
+    pm = ProjectManager('')
+    pm.data = ProjectData(epub_path='', project_dir='')
+    pm.select_model(BACKEND, None)
+    return _choice(pm.data)
+
+
 def next_translation(project_dir: str) -> dict:
     """{backend, model, effort} the next generate gives the project."""
     return _choice(_translation_data(project_dir, read_state(project_dir).get('translation')))

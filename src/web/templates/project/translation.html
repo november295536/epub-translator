@@ -403,6 +403,17 @@ function translationController() {
                     step.className = `step is-${status}`;
                     step.querySelector('.step-detail').textContent = detail;
                 }
+                // The export opens with the first translated segment
+                const closed = document.querySelector('div[data-step="export"]');
+                if (closed && this.book().done) {
+                    const link = document.createElement('a');
+                    link.className = 'step is-todo';
+                    link.dataset.step = 'export';
+                    link.href = '/project/{{ project_name }}/export';
+                    link.append(...closed.childNodes);
+                    link.querySelector('.step-detail').textContent = '隨時可以匯出';
+                    closed.replaceWith(link);
+                }
             } catch (e) {
                 console.error('Failed to fetch chapters:', e);
             }

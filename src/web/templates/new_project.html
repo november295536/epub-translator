@@ -1,5 +1,7 @@
 {% extends "base.html" %}
 
+{% from "_translation_choice.html" import translation_choice %}
+
 {% block title %}新增一本書 - 書籍翻譯{% endblock %}
 {% block page_class %}page-narrow{% endblock %}
 
@@ -13,9 +15,9 @@
                @drop.prevent="over = false; take($event.dataTransfer.files[0])">
             <span class="drop-text">
                 <strong x-text="busy ? '正在讀取這本書…' : '把一本英文書拖進來'">把一本英文書拖進來</strong>
-                <span>EPUB 檔案，最大 50 MB。</span>
+                <span>EPUB 直接開始翻譯；PDF（含掃描檔）會先轉成 EPUB，再接著翻譯。</span>
             </span>
-            <input type="file" class="sr-only" :accept="BOOK_TYPES.join(',')" :disabled="busy"
+            <input type="file" class="sr-only" :accept="Object.keys(BOOK_TYPES).join(',')" :disabled="busy"
                    @change="take($event.target.files[0]); $event.target.value = ''">
             <span class="btn btn-primary">選擇檔案</span>
         </label>
@@ -27,7 +29,7 @@
         <div class="new-book">
             <div class="new-side">
                 <div class="cover cover-large cloth-0" aria-hidden="true">
-                    <span class="cover-label" :class="{ vertical: /[\u3400-\u9fff]/.test(book.title) }" x-text="book.title"></span>
+                    <span class="cover-label" :class="{ vertical: /[\u3400-\u9fff]/.test(title) }" x-text="title || book.project_name"></span>
                 </div>
                 <div class="muted new-file">
                     <span x-text="book.filename + '，' + fileSize(book.size)"></span><br>
@@ -35,29 +37,98 @@
                     <template x-if="book.kind === 'epub'">
                         <span x-text="book.chapters + ' 章，約 ' + book.word_count.toLocaleString() + ' 字'"></span>
                     </template>
+                    <template x-if="book.kind === 'pdf'">
+                        <span x-text="`${book.pages} 頁，${book.has_text ? '有文字層' : '掃描檔，沒有文字層'}，${book.has_outline ? '有書籤' : '沒有書籤'}`"></span>
+                    </template>
                 </div>
                 <button type="button" class="btn btn-quiet" @click="reset()" :disabled="creating">換一個檔案</button>
             </div>
             <form class="new-form" @submit.prevent="createProject()">
                 <h1>新增一本書</h1>
-                <dl class="facts">
-                    <div><dt>書名</dt><dd class="book-text" x-text="book.title"></dd></div>
-                    <div><dt>作者</dt><dd x-text="book.author"></dd></div>
-                </dl>
 
-                {# The options of each kind of book go here, one block per kind.
-                   An EPUB has none: model and brief are set on its translation page. #}
+                {# One block per kind of book. An EPUB has no options: model and
+                   brief are set on its translation page. #}
                 <template x-if="book.kind === 'epub'">
-                    <p class="muted">建立之後會先停在翻譯頁：可以選模型、寫書籍簡介、整理術語表，再開始翻譯。</p>
+                    <div>
+                        <dl class="facts">
+                            <div><dt>書名</dt><dd class="book-text" x-text="book.title"></dd></div>
+                            <div><dt>作者</dt><dd x-text="book.author"></dd></div>
+                        </dl>
+                        <p class="muted">建立之後會先停在翻譯頁：可以選模型、寫書籍簡介、整理術語表，再開始翻譯。</p>
+                        <p class="notice" x-show="book.project_exists">
+                            <b>書架上已經有同名的書</b>建立之後會取代它，原有的譯文會消失。
+                        </p>
+                    </div>
                 </template>
-
-                <p class="notice" x-show="book.project_exists">
-                    <b>書架上已經有同名的書</b>建立之後會取代它，原有的譯文會消失。
-                </p>
+                <template x-if="book.kind === 'pdf'">
+                    <div class="new-options">
+                        <div class="field-row">
+                            <div class="field"><label for="book-title">書名</label>
+                                <input id="book-title" type="text" x-model="title" placeholder="沒填就用書裡的標題"></div>
+                            <div class="field"><label for="book-author">作者</label>
+                                <input id="book-author" type="text" x-model="author"></div>
+                        </div>
+                        <div class="notice" x-show="book.project_exists">
+                            <p><b>書架上已經有同名的書</b>請換一個專案名稱（英文字母、數字和連字號）。</p>
+                            <div class="field"><label for="project-name">專案名稱</label>
+                                <input id="project-name" type="text" x-model="projectName"></div>
+                        </div>
+                        <fieldset class="choices">
+                            <legend>轉換完之後</legend>
+                            <label class="choice">
+                                <input type="radio" name="after" value="review" x-model="after">
+                                <span><b>停下來讓我校對</b><span class="muted">先看有疑問的頁，再決定何時翻譯</span></span>
+                            </label>
+                            <label class="choice">
+                                <input type="radio" name="after" value="translate" x-model="after">
+                                <span><b>直接翻譯到完</b><span class="muted">不停下來；只有轉換失敗的頁會先問你</span></span>
+                            </label>
+                        </fieldset>
+                        <template x-if="after === 'translate'">
+                            <div>{{ translation_choice() }}
+                                <p class="field-note">開始翻譯後，頁面和結構就不能再改。</p></div>
+                        </template>
+                        <details class="more">
+                            <summary>轉換設定</summary>
+                            <p class="muted">預設值已經是效果最好的組合，通常不用改。</p>
+                            {% for role, label in [('rebuild', '重建頁面的模型'), ('check', '檢查頁面的模型')] %}
+                            <div class="field-model">
+                                <div class="field"><label for="{{ role }}-model">{{ label }}</label>
+                                    <select id="{{ role }}-model" @change="pickModel('{{ role }}', $event.target.value)">
+                                        <template x-for="g in groupModels(models)" :key="g.label">
+                                            <optgroup :label="g.label.split('：').pop()">
+                                                <template x-for="m in g.models" :key="m.alias">
+                                                    <option :value="m.alias" :selected="m.alias === settings.{{ role }}_model" x-text="m.label"></option>
+                                                </template>
+                                            </optgroup>
+                                        </template>
+                                    </select></div>
+                                <div class="field"><label for="{{ role }}-effort">推理強度</label>
+                                    <select id="{{ role }}-effort" :disabled="!efforts('{{ role }}').length"
+                                            @change="settings.{{ role }}_effort = $event.target.value">
+                                        <template x-if="!efforts('{{ role }}').length"><option value="">不可設定</option></template>
+                                        <template x-for="level in efforts('{{ role }}')" :key="level">
+                                            <option :value="level" :selected="level === settings.{{ role }}_effort" x-text="level"></option>
+                                        </template>
+                                    </select></div>
+                            </div>
+                            {% endfor %}
+                            <div class="field-row">
+                                <div class="field"><label for="pages">頁面範圍</label>
+                                    <input id="pages" type="text" x-model="settings.pages" :placeholder="'全部（1-' + book.pages + '）'"></div>
+                                <div class="field"><label for="toc-pages">目錄所在頁</label>
+                                    <input id="toc-pages" type="text" x-model="settings.toc_pages"
+                                           :placeholder="book.has_outline ? '自動（使用 PDF 書籤）' : '自動，或填 7-9'"></div>
+                                <div class="field"><label for="workers">同時處理（頁）</label>
+                                    <input id="workers" type="number" min="1" :max="workersMax" x-model.number="settings.workers"></div>
+                            </div>
+                        </details>
+                    </div>
+                </template>
                 <p class="notice" role="alert" x-show="error"><b>沒有建立</b><span x-text="error"></span></p>
                 <div class="button-row">
                     <button type="submit" class="btn btn-primary" :disabled="creating"
-                            x-text="creating ? '建立中…' : (book.project_exists ? '取代並建立' : '建立')">建立</button>
+                            x-text="creating ? '建立中…' : submitLabel()">建立</button>
                     <a href="/" class="btn btn-quiet">取消</a>
                 </div>
             </form>
@@ -68,6 +139,7 @@
 
 {% block scripts %}
 <script src="{{ url_for('static', filename='upload.js') }}"></script>
+<script src="{{ url_for('static', filename='models.js') }}"></script>
 <script>
 function newBook() {
     return {
@@ -76,6 +148,15 @@ function newBook() {
         creating: false,
         error: '',
         book: null,  // {kind, path, filename, size, ...the file's metadata}
+        title: '',
+        // the rest: a PDF's options
+        author: '',
+        projectName: '',
+        after: 'review',
+        choice: translationChoice({{ translation_backends|tojson }}, {{ translation_default|tojson }}),
+        models: [],  // that can convert pages
+        workersMax: 20,
+        settings: {},
 
         init() {
             // uploaded on the shelf already
@@ -102,12 +183,58 @@ function newBook() {
                 });
                 const data = await res.json().catch(() => ({}));
                 if (!res.ok) throw new Error(data.error || '無法讀取這個檔案');
-                this.book = { kind: 'epub', ...uploaded, ...data };
+                if (data.kind === 'pdf') await this.loadModels();
+                this.title = data.title || '';
+                this.author = data.author || '';
+                this.projectName = data.project_name;
+                this.book = { ...uploaded, ...data };
             } catch (e) {
                 this.error = e.message;
             } finally {
                 this.busy = false;
             }
+        },
+
+        async loadModels() {
+            const res = await fetch('/api/conversion/models');
+            if (!res.ok) throw new Error('無法讀取轉換用的模型');
+            const data = await res.json();
+            const { rebuild_model, rebuild_effort, check_model, check_effort, workers } = data.defaults;
+            this.models = data.models.map(m => ({ ...m, backend: 'copilot-sdk' }));
+            this.workersMax = data.workers_max;
+            this.settings = { rebuild_model, rebuild_effort, check_model, check_effort, workers,
+                              pages: '', toc_pages: '' };
+        },
+
+        efforts(role) {
+            const model = this.models.find(m => m.alias === this.settings[role + '_model']);
+            return model ? model.efforts : [];
+        },
+
+        pickModel(role, alias) {
+            this.settings[role + '_model'] = alias;
+            this.settings[role + '_effort'] = effortFor(this.models.find(m => m.alias === alias),
+                                                        this.settings[role + '_effort']);
+        },
+
+        submitLabel() {
+            if (this.book.kind === 'pdf') return '開始轉換';
+            return this.book.project_exists ? '取代並建立' : '建立';
+        },
+
+        // The body of the request that makes the project
+        request() {
+            if (this.book.kind === 'epub') return { epub_path: this.book.path };
+            const { pages, toc_pages, workers, ...settings } = this.settings;
+            return {
+                epub_path: this.book.path,
+                project_name: this.projectName,
+                after: this.after,
+                // an empty field is the default
+                settings: { ...settings, title: this.title, author: this.author, workers: workers || null,
+                            pages: pages.trim() || null, toc_pages: toc_pages.trim() || null },
+                ...(this.after === 'translate' ? { translation: this.choice.value() } : {}),
+            };
         },
 
         async createProject() {
@@ -118,7 +245,7 @@ function newBook() {
                 const res = await fetch('/api/projects', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ epub_path: this.book.path }),
+                    body: JSON.stringify(this.request()),
                 });
                 const data = await res.json().catch(() => ({}));
                 if (!res.ok) throw new Error(data.error || '建立專案失敗');

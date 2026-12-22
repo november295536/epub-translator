@@ -5,8 +5,9 @@ The step rail (templates/project/_steps.html) takes a list of groups:
 
     [{'label': '翻譯成繁體中文', 'steps': [step(...), ...]}, ...]
 
-An EPUB project has the one group of `translation_steps`; a PDF project puts
-a group with its conversion steps before it.
+An EPUB project has the one group of `translation_steps`; a PDF project has
+its `conversion_steps` before it, and may have no project.json yet (`pm` is
+None here then).
 """
 
 from __future__ import annotations
@@ -20,6 +21,8 @@ from flask import render_template
 
 from src.core.project import ProjectManager
 from src.glossary.glossary_manager import load_glossary
+from src.pdf import project as pdf_project
+from src.web.conversion_tasks import conversions, project_kind
 from src.web.tasks import TaskManager
 
 # Cloth colours of the covers (classes cloth-0 ... in static/style.css)
@@ -115,19 +118,86 @@ def translation_steps(project_name: str, pm: ProjectManager, n: dict) -> list[di
     ]
 
 
-def step_groups(project_name: str, pm: ProjectManager, n: dict) -> list[dict]:
-    return [{'label': '翻譯成繁體中文', 'steps': translation_steps(project_name, pm, n)}]
+def conversion_info(project_name: str, project_dir: str) -> dict | None:
+    """What the header and the shelf say of a PDF project's conversion;
+    None for an EPUB project. `done`: the pages not waiting for this run."""
+    kind = project_kind(project_name, project_dir)
+    if kind['kind'] != 'pdf':
+        return None
+    task = conversions.view(project_dir)
+    pages = kind['conversion']['pages']
+    left = max(pages - kind['conversion']['done'], len(task['todo']))
+    return {'stage': kind['stage'], 'locked': kind['locked'], 'flagged': kind['conversion']['flagged'],
+            'pages': pages, 'done': pages - left, 'state': task['state'], 'error': task['error']}
+
+
+def _page_progress(pdf: dict) -> str:
+    if not pdf['pages']:
+        return '準備中'
+    if pdf['done'] == pdf['pages'] and pdf['state'] != 'running':
+        return '頁面要重新轉換'   # none is missing: the structure changed
+    return f"{pdf['done']} / {pdf['pages']} 頁"
+
+
+def conversion_steps(project_name: str, pdf: dict) -> list[dict]:
+    """轉換, 校對頁面, 生成 EPUB: the steps a PDF project starts with."""
+    url = f'/project/{project_name}/conversion'
+    if pdf['locked']:
+        return [step('conversion', '轉換', 'done', '已鎖定', url),
+                step('pages', '校對頁面', 'done', '已鎖定', url),
+                step('generate', '生成 EPUB', 'done', '可下載', url)]
+    if pdf['stage'] == 'converting':
+        stopped = pdf['state'] == 'failed' or pdf['error']
+        return [step('conversion', '轉換', 'alert' if stopped else 'now', '停下來了' if stopped else _page_progress(pdf), url),
+                step('pages', '校對頁面', 'todo', '轉換完再看'),
+                step('generate', '生成 EPUB', 'todo', '轉換完才能生成')]
+    return [step('conversion', '轉換', 'done', f"{pdf['pages']} 頁", url),
+            step('pages', '校對頁面', *(('alert', f"{pdf['flagged']} 頁待看") if pdf['flagged']
+                                    else ('done', '沒有疑問')), url),
+            step('generate', '生成 EPUB', *(('done', '可下載') if pdf['stage'] == 'generated'
+                                          else ('now', '可以生成')), url)]
+
+
+def step_groups(project_name: str, pm: ProjectManager | None, n: dict | None,
+                pdf: dict | None = None) -> list[dict]:
+    if pdf and pdf['stage'] != 'generated':   # no EPUB of the pages as they are
+        steps = [step(name, label, 'todo', '先生成 EPUB') for name, label in
+                 (('glossary', '術語表'), ('translation', '翻譯'), ('review', '審閱'), ('export', '匯出'))]
+    else:
+        steps = translation_steps(project_name, pm, n)
+    groups = [{'label': '翻譯成繁體中文', 'steps': steps}]
+    if pdf:
+        groups.insert(0, {'label': 'PDF 轉 EPUB', 'steps': conversion_steps(project_name, pdf)})
+    return groups
 
 
 def project_page(template: str, project_name: str, pm: ProjectManager, page: str, **data) -> str:
     """Render a page of a project under its header. `page`: the step it
     belongs to, or `search` / `stats`."""
+    pdf = conversion_info(project_name, pm.project_dir)
     with pm.mutex:
         n = counts(pm)
-        groups = step_groups(project_name, pm, n)
+        groups = step_groups(project_name, pm, n, pdf)
     return render_template(template, project_name=project_name, title=pm.data.title,
                            author=pm.data.author, counts=n, step_groups=groups,
-                           current_page=page, **data)
+                           current_page=page, has_book=True, **data)
+
+
+def conversion_page(template: str, project_name: str, project_dir: str, page: str | None = None, **data) -> str:
+    """Render a page of a PDF project's conversion stage (which may have no
+    project.json yet). `page`: the step it belongs to; None: the one the
+    conversion is at."""
+    pdf = conversion_info(project_name, project_dir)
+    title, author = pdf_project.book_info(project_dir)
+    pm = n = None
+    if pdf['stage'] == 'generated':
+        pm = TaskManager().get_or_load_pm(project_name, os.path.dirname(project_dir))
+        n = counts(pm)
+    if page is None:
+        page = 'conversion' if pdf['stage'] == 'converting' else 'pages'
+    return render_template(template, project_name=project_name, title=title, author=author,
+                           step_groups=step_groups(project_name, pm, n, pdf), current_page=page,
+                           has_book=pm is not None, **data)
 
 
 def _heading(markup: str) -> str:
@@ -184,6 +254,29 @@ def _next_action(n: dict, chapter_count: int, task) -> tuple[str, str, str, str]
     return 'calm', '全部審閱完成', f"{n['total']} 段都通過了", '匯出'
 
 
+def _next_conversion(pdf: dict) -> tuple[str, str, str, str]:
+    """As _next_action, for a PDF project without a current EPUB."""
+    progress = _page_progress(pdf)
+    kept = '轉換好的頁面都保留著'
+    if pdf['state'] == 'running':
+        return 'calm', f'轉換中，{progress}', '關掉網頁也會繼續', '看進度'
+    if pdf['stage'] == 'converting':
+        if pdf['error']:   # e.g. an expired login
+            return 'alert', f'轉換停下來了，{progress}', pdf['error'], '看原因'
+        return 'go', f'轉換還沒完成，{progress}', kept, '繼續轉換'
+    if pdf['flagged']:
+        return ('alert', f"{pdf['flagged']} 頁需要你校對", f"{pdf['pages'] - pdf['flagged']} 頁沒有疑問", '校對頁面')
+    return 'go', '可以生成 EPUB 了', f"{pdf['pages']} 頁都沒有疑問", '生成 EPUB'
+
+
+def _shelf_pdf(name: str, project_dir: str, pdf: dict) -> dict:
+    title, author = pdf_project.book_info(project_dir)
+    tone, headline, detail, button = _next_conversion(pdf)
+    return {'title': title, 'author': author, 'step_groups': step_groups(name, None, None, pdf),
+            'tone': tone, 'headline': headline, 'detail': detail, 'button': button,
+            'href': f'/project/{name}/conversion'}
+
+
 def shelf(projects_dir: str) -> list[dict]:
     """The books of the home page, by project name."""
     books = []
@@ -191,18 +284,25 @@ def shelf(projects_dir: str) -> list[dict]:
         return books
     manager = TaskManager()
     for name in sorted(os.listdir(projects_dir)):
-        if not ProjectManager(os.path.join(projects_dir, name)).exists():
+        project_dir = os.path.join(projects_dir, name)
+        pdf = conversion_info(name, project_dir)
+        kind = 'EPUB' if pdf is None else f"PDF {pdf['pages']} 頁" if pdf['pages'] else 'PDF'
+        if pdf and pdf['stage'] != 'generated':
+            book = _shelf_pdf(name, project_dir, pdf)
+            books.append({'name': name, 'kind': kind, 'cover': cover(name, book['title']), **book})
+            continue
+        if not ProjectManager(project_dir).exists():
             continue
         # A running task's project in memory (the file lags by the save window)
         pm = manager.get_or_load_pm(name, projects_dir)
         with pm.mutex:
             n = counts(pm)
-            groups = step_groups(name, pm, n)
+            groups = step_groups(name, pm, n, pdf)
             chapter_count = len(pm.get_chapters())
         task = manager.get_task(name) if manager.task_active(name) else None
         tone, headline, detail, button = _next_action(n, chapter_count, task)
         books.append({
-            'name': name, 'title': pm.data.title or name, 'author': pm.data.author, 'kind': 'EPUB',
+            'name': name, 'title': pm.data.title or name, 'author': pm.data.author, 'kind': kind,
             'cover': cover(name, pm.data.title), 'step_groups': groups,
             'tone': tone, 'headline': headline, 'detail': detail, 'button': button,
             'href': step_url(name, current_step(n, task is not None), n),

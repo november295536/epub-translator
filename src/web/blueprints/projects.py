@@ -278,11 +278,20 @@ def _create_pdf_project(pdf_path: str, data: dict):
 
 # --- Project detail pages ---
 
+@projects_bp.errorhandler(FileNotFoundError)
+def project_missing(e):
+    # No project.json: no such project, or a PDF whose EPUB is not generated
+    return '專案不存在，或還沒有生成 EPUB', 404
+
+
 @projects_bp.route('/project/<project_name>')
 @projects_bp.route('/project/<project_name>/overview')
 def project_home(project_name: str):
     """Redirect to the page of the project's current step (/overview: the
     page this replaces, for old links)."""
+    stage = pdf_project.stage(os.path.join(current_app.config['PROJECTS_DIR'], project_name))
+    if stage not in (None, 'generated'):   # no EPUB of the pages as they are yet
+        return redirect(f'/project/{project_name}/conversion')
     try:
         pm = get_pm(project_name)
     except FileNotFoundError:

@@ -1,0 +1,139 @@
+{% extends "project/layout.html" %}
+{% from "_translation_choice.html" import translation_choice %}
+{% set project_url = '/project/' ~ project_name %}
+
+{% block content %}
+<div x-data="conversionPage('/api/projects/{{ project_name }}/conversion', '{{ project_url }}', conversionData, translationBackends)">
+<div class="with-aside">
+    <div class="aside-main">
+        <h2 x-text="headline()">PDF 轉換</h2>
+        <p class="muted lead" x-text="summary()"></p>
+        <p class="notice" role="alert" x-show="waitText()" x-text="waitText()" x-cloak></p>
+        <p class="notice" role="alert" x-show="c.task.error" x-cloak><b>原因</b><span x-text="c.task.error"></span></p>
+        <p class="notice" role="alert" x-show="error" x-text="error" x-cloak></p>
+        <p class="notice" x-show="count('failed') > 0 && !c.locked" x-cloak>
+            <b x-text="count('failed') + ' 頁轉換失敗'"></b>這些頁的文字不會出現在書裡。請重做或自己補上，開始翻譯後就不能再重做。
+        </p>
+
+        <p class="empty" x-show="!c.pages.length">讀完 PDF 之後，這裡會列出每一頁。</p>
+        <div x-show="c.pages.length" x-cloak>
+            <div class="filters" role="group" aria-label="篩選頁面">
+                <template x-for="key in Object.keys(FILTERS)" :key="key">
+                    <button type="button" :aria-pressed="filter === key" @click="filter = key" x-text="filterLabel(key)"></button>
+                </template>
+            </div>
+            <div class="page-grid">
+                <template x-for="page in c.pages" :key="page.n">
+                    <a class="page-cell" :class="cellClass(page)" :aria-label="cellName(page)" :title="cellName(page)"
+                       :href="page.status === 'pending' ? null : '{{ project_url }}/conversion/page/' + page.n" x-text="page.n"></a>
+                </template>
+            </div>
+        </div>
+    </div>
+
+    <aside class="aside-stack">
+        <template x-if="c.stage === 'converting' && !c.locked">
+            <section class="panel">
+                <h2>整體進度</h2>
+                <div class="big-number" x-show="!stale()" x-text="percent() + '%'"></div>
+                <div class="progress progress-thin" x-show="!stale()" role="progressbar" aria-label="轉換進度" aria-valuemin="0" aria-valuemax="100"
+                     :aria-valuenow="percent()"><div class="progress-fill" :style="'width: ' + percent() + '%'"></div></div>
+                <template x-if="c.task.state === 'running'">
+                    <button class="btn btn-outline btn-wide" @click="pause()" :disabled="busy">暫停</button>
+                </template>
+                <template x-if="c.task.state !== 'running'">
+                    <button class="btn btn-primary btn-wide" @click="start()" :disabled="busy || c.task.ending"
+                            x-text="c.task.ending ? '正在暫停…' : '繼續轉換'"></button>
+                </template>
+            </section>
+        </template>
+
+        <section x-show="c.flagged.length" x-cloak>
+            <h2 x-text="c.locked ? '有疑問的頁' : '等你決定'"></h2>
+            <ul class="flagged">
+                <template x-for="page in c.flagged" :key="page.n">
+                    <li><a :href="'{{ project_url }}/conversion/page/' + page.n">
+                        <b class="needs-you" x-text="'第 ' + page.n + ' 頁'"></b>
+                        <template x-for="(reason, i) in pageReasons(page).slice(0, 1)" :key="i">
+                            <span class="flagged-why"><span x-text="reason.title"></span>
+                                <span class="muted" x-text="reason.detail"></span>
+                                <span class="muted" x-show="pageReasons(page).length > 1" x-text="'另外還有 ' + (pageReasons(page).length - 1) + ' 項'"></span></span>
+                        </template>
+                    </a></li>
+                </template>
+            </ul>
+        </section>
+
+        <template x-if="c.stage !== 'converting' && !c.locked">
+            <section class="panel" id="generate">
+                <template x-if="c.epub_ready">
+                    <div class="generated">
+                        <h2>接下來</h2>
+                        <a class="btn btn-outline btn-wide" href="/api/projects/{{ project_name }}/conversion/epub">下載 EPUB</a>
+                        <a class="btn btn-primary btn-wide" href="{{ project_url }}/translation">到翻譯頁</a>
+                        <p class="field-note">開始翻譯之前，還可以回來改頁面，改過要再生成一次。</p>
+                    </div>
+                </template>
+                <template x-if="!c.epub_ready">
+                    <div>
+                        <h2>生成 EPUB</h2>
+                        <p class="muted" x-show="c.flagged.length">不校對也能生成，有疑問的頁會保留目前的結果。</p>
+                        <label class="check">
+                            <input type="checkbox" x-model="startTranslation">
+                            <span>生成後直接開始翻譯<span class="muted">開始翻譯後，頁面和結構就不能再改</span></span>
+                        </label>
+                        <div x-show="startTranslation">{{ translation_choice() }}</div>
+                        <button class="btn btn-primary btn-wide" @click="generate()" :disabled="busy"
+                                x-text="busy ? '生成中…' : (startTranslation ? '生成並開始翻譯' : '只生成 EPUB')">生成 EPUB</button>
+                        <p class="field-note">生成後可以隨時下載 EPUB。</p>
+                    </div>
+                </template>
+            </section>
+        </template>
+        <template x-if="c.locked">
+            <section class="panel generated">
+                <h2>接下來</h2>
+                <a class="btn btn-primary btn-wide" href="{{ project_url }}">看翻譯</a>
+                <a class="btn btn-outline btn-wide" x-show="c.epub_ready" href="/api/projects/{{ project_name }}/conversion/epub">下載英文 EPUB</a>
+            </section>
+        </template>
+        <template x-if="c.problems.length">
+            <details class="more">
+                <summary x-text="'組合 EPUB 時的 ' + c.problems.length + ' 個提醒'"></summary>
+                <ul class="problems"><template x-for="(p, i) in c.problems" :key="i">
+                    <li x-text="'第 ' + p.page + ' 頁：' + explainShape(p.message)"></li></template></ul>
+            </details>
+        </template>
+
+        <template x-if="c.structure.kind">
+            <section class="structure-line">
+                <span><b>章節結構</b><span class="muted" x-text="structureText()"></span></span>
+                <a class="btn btn-outline" href="{{ project_url }}/conversion/structure" x-text="c.locked || running() ? '看結構' : '編輯結構'"></a>
+            </section>
+        </template>
+
+        <template x-if="c.settings">
+            <section>
+                <h2>轉換設定</h2>
+                <dl class="settings-list">
+                    <dt>重建模型</dt><dd x-text="modelText('rebuild')"></dd>
+                    <dt>檢查模型</dt><dd x-text="modelText('check')"></dd>
+                    <dt>同時處理</dt><dd x-text="c.settings.workers + ' 頁'"></dd>
+                    <dt>轉換完</dt><dd x-text="c.after === 'translate' ? '直接翻譯到完' : '停下來校對'"></dd>
+                </dl>
+            </section>
+        </template>
+    </aside>
+</div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const conversionData = {{ data|tojson }};
+const translationBackends = {{ translation_backends|tojson }};
+const modelLabels = {{ model_labels|tojson }};
+</script>
+<script src="{{ url_for('static', filename='models.js') }}"></script>
+<script src="{{ url_for('static', filename='conversion.js') }}"></script>
+{% endblock %}

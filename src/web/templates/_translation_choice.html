@@ -1,0 +1,27 @@
+{# The translation's model and effort; `choice` in the Alpine scope is a
+   translationChoice (static/models.js) #}
+{% macro translation_choice() %}
+<div class="field-model">
+    <div class="field">
+        <label for="translation-model">翻譯模型</label>
+        <select id="translation-model" @change="choice.pick($event.target.value)">
+            <template x-for="g in choice.groups()" :key="g.label">
+                <optgroup :label="g.label">
+                    <template x-for="m in g.models" :key="m.key">
+                        <option :value="m.key" :selected="m.key === choice.key" x-text="m.label + '，' + m.description"></option>
+                    </template>
+                </optgroup>
+            </template>
+        </select>
+    </div>
+    <div class="field">
+        <label for="translation-effort">推理強度</label>
+        <select id="translation-effort" :disabled="!choice.efforts().length" @change="choice.effort = $event.target.value">
+            <template x-if="!choice.efforts().length"><option value="">不可設定</option></template>
+            <template x-for="level in choice.efforts()" :key="level">
+                <option :value="level" :selected="level === choice.effort" x-text="level"></option>
+            </template>
+        </select>
+    </div>
+</div>
+{% endmacro %}

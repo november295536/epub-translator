@@ -6,6 +6,22 @@ Newest first. Each pull request that changes `src/`, `translate.py` or
 
 ## 2.4.0
 
+- The web interface is redesigned (new look, usable from 400 px width). The home
+  page is a shelf with each book's progress and next action and a drop zone for
+  EPUB and PDF files; a project's steps are a rail in its header, seven for a PDF
+  project (convert, check pages, generate EPUB, then glossary, translate, review,
+  export) and the last four for an EPUB. The overview page is removed: a project
+  opens on the page of its current step.
+- Pages for the PDF conversion: options for a new PDF (stop for the review, or
+  translate to the end; models, page range, contents pages), the conversion with
+  live progress and pause, the pages that wait with the reasons, a page beside its
+  scan (edit, redo with a note, approve), the structure as an editable list, and
+  generating the EPUB with or without starting the translation. Read-only once
+  the translation started.
+- The review saves edits by itself and has one button to approve; a text the
+  server refuses stays in the editor with the reason.
+- The translation page shows the progress of every chapter and opens its event
+  stream again after a lost connection (an exception prevented that before).
 - The PDF conversion in the web, server side (pull request 3 of 3 of
   `plan/05-pdf2epub.md`): `POST /api/upload`, `/api/epub/metadata` and
   `/api/projects` take a PDF (never replacing a project of the same name) and

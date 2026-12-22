@@ -1,0 +1,60 @@
+{% extends "project/layout.html" %}
+{% set overview = '/project/' ~ project_name ~ '/conversion' %}
+
+{% block content %}
+<div x-data="structureEditor('/api/projects/{{ project_name }}/conversion', structureData, '{{ overview }}')">
+    <div class="page-head">
+        <div>
+            <h2>章節結構</h2>
+            <p class="muted">整本書的標題和層級，轉換每一頁時都照它決定標題。
+                {% if not data.locked %}<span class="needs-you">改了之後，每一頁都要重新轉換</span>（你改過或核准的頁會保留）。{% endif %}</p>
+        </div>
+        <a class="btn btn-outline" href="{{ overview }}">所有頁面</a>
+    </div>
+    {% if data.locked %}<p class="panel-line">已經開始翻譯，結構鎖定，只能看。</p>{% endif %}
+    <p class="notice" role="alert" x-show="error" x-cloak><b>沒有完成</b><span x-text="error"></span></p>
+    <div class="panel-line" role="status" x-show="done && !dirty()" x-cloak>
+        <span x-text="done === 'stale' ? '已儲存。頁面要照新的結構重新轉換，才能生成 EPUB。' : '結構沒有變更。'"></span>
+        <button class="btn btn-primary" x-show="done === 'stale'" @click="resume()" :disabled="busy">繼續轉換</button>
+    </div>
+
+    <p class="empty" x-show="!rows.length" x-cloak>沒有標題。轉換時會依各頁的版面判斷標題。</p>
+    <fieldset class="structure" {% if data.locked %}disabled{% endif %}>
+        <legend class="sr-only">標題清單</legend>
+        <div class="structure-head muted" x-show="rows.length" aria-hidden="true">
+            <span>層級</span><span>編號</span><span>標題</span><span>印刷頁碼</span><span>PDF 頁</span><span></span>
+        </div>
+        <template x-for="(row, i) in rows" :key="row.key">
+            <div class="structure-row" :data-level="row.level">
+                <select x-model.number="row.level" aria-label="層級">
+                    {% for n, text in [(1, '1 部'), (2, '2 章'), (3, '3 節'), (4, '4 小節')] %}<option value="{{ n }}">{{ text }}</option>{% endfor %}
+                </select>
+                <input type="text" x-model="row.label" aria-label="編號" placeholder="編號">
+                <input type="text" class="book-text" lang="en" x-model="row.title" :id="'title-' + row.key" aria-label="標題" placeholder="標題">
+                <input type="text" x-model="row.printed_page" aria-label="印刷頁碼" placeholder="印刷頁碼">
+                <input type="number" min="1" {% if page_count %}max="{{ page_count }}"{% endif %} x-model="row.pdf_page" aria-label="PDF 頁" placeholder="PDF 頁">
+                {% if not data.locked %}
+                <span class="structure-buttons">
+                    <button type="button" class="btn btn-quiet" @click="add(i)" :aria-label="'在「' + row.title + '」下面新增'">下面加一項</button>
+                    <button type="button" class="btn btn-quiet btn-danger" @click="remove(i)" :aria-label="'刪除「' + row.title + '」'">刪除</button>
+                </span>
+                {% endif %}
+            </div>
+        </template>
+    </fieldset>
+    {% if not data.locked %}
+    <div class="button-row sticky-row">
+        <button class="btn btn-primary" @click="save()" :disabled="busy || !dirty()" x-text="busy ? '儲存中…' : '儲存結構'">儲存結構</button>
+        <button class="btn btn-quiet" @click="add(-1)">在最前面加一項</button>
+        <span class="muted" x-show="dirty()" x-cloak>還沒儲存</span>
+    </div>
+    {% endif %}
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const structureData = {{ data|tojson }};
+</script>
+<script src="{{ url_for('static', filename='conversion.js') }}"></script>
+{% endblock %}

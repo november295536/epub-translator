@@ -530,4 +530,4 @@ def test_new_page_reads_the_uploaded_book(web):
     assert "sessionStorage.getItem('uploadedBook')" in html and 'upload.js' in html
     assert '同名的書' in html  # an existing project is replaced: said before it is
     with open(os.path.join(STATIC, 'upload.js'), encoding='utf-8') as f:
-        assert "const BOOK_TYPES = ['.epub'];" in f.read()
+        assert "const BOOK_TYPES = { '.epub': 50, '.pdf': 1000 };" in f.read()
