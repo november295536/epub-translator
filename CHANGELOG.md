@@ -4,6 +4,27 @@ Newest first. Each pull request that changes `src/`, `translate.py` or
 `requirements*.txt` raises `src.__version__` and adds its entry here (see
 "Releases" in CLAUDE.md).
 
+## 2.6.0
+
+- The `claude` provider runs on the Claude Agent SDK (`claude-agent-sdk`, pinned;
+  `pip install -r requirements.txt` adds about 380 MB, mostly the Claude Code
+  program it brings) instead of `claude -p`. Projects keep their provider and
+  models. Log in once with `claude auth login`, or set `ANTHROPIC_API_KEY`.
+- Claude takes images: it can rebuild and check PDF pages (`opus` for both roles
+  unless another model is chosen), in the web and with `--rebuild-provider` /
+  `--check-provider`.
+- Claude calls report their tokens, and a usage limit its reset time, which the
+  automatic pause waits for (at most an hour at a time). The program's own retries
+  are cut to 2, so a limit pauses the run instead of ending in timeouts. Errors are told apart by
+  the SDK's codes, no longer by searching the output. Book text goes to the
+  program over stdin, no longer in its arguments.
+- Every `CLAUDE_CODE_*` variable except `CLAUDE_CODE_OAUTH_TOKEN` is ignored
+  (before: `CLAUDE_CODE_EFFORT_LEVEL` only), so a run started inside a Claude Code
+  session does not take over its settings.
+- Removed: the backend that ran a command-line program per call, and the scripts
+  that measured it (`phase7_cli_overhead`, `phase10_effort_check`);
+  `claude_sdk_check` checks the new one.
+
 ## 2.5.0
 
 - Two layers: a provider (`copilot`, `claude`) and a model of it. The same model

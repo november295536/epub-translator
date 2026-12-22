@@ -239,12 +239,19 @@ def pause_conversion(project_name: str):
     return _started(task)
 
 
+def page_providers() -> list[dict]:
+    """The providers, each with the model a page role takes when it changes
+    to that provider (`page_model`)."""
+    return [{**p, 'page_model': pdf_settings.ROLE_MODELS.get(p['name'], p['default_model'])}
+            for p in available_providers()]
+
+
 @conversion_bp.route('/api/conversion/models')
 def conversion_models():
     """The providers and their models (a conversion takes only those with
     `images`), and the default settings, for the page that creates a project."""
     return jsonify({
-        'providers': available_providers(),
+        'providers': page_providers(),
         'defaults': {key: pdf_settings.DEFAULTS[key] for key in SETTING_KEYS},
         'workers_max': pdf_settings.MAX_WORKERS,
         'timeout_min': pdf_settings.TIMEOUT_RANGE[0],
@@ -403,7 +410,7 @@ def conversion_page(project_name: str):
     project_dir = _project_dir(project_name)
     return views.conversion_page('project/conversion.html', project_name, project_dir,
                                  data=conversion_data(project_name, project_dir),
-                                 page_defaults=pdf_settings.DEFAULTS, providers=available_providers())
+                                 page_defaults=pdf_settings.DEFAULTS, providers=page_providers())
 
 
 @conversion_bp.route('/project/<project_name>/conversion/page/<int:n>')

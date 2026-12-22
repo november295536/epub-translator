@@ -10,7 +10,8 @@ Round 4 moved the code of 2, R3-1 and R3-9 (web), whose reverts follow it,
 and adds the reverts "R4-<item>".
 
 The cleanup after Phase 9 moved the reverts whose code Phases 2-7 rewrote
-to the new text (the same old behaviour at the new place).
+to the new text (the same old behaviour at the new place). 2.6.0 removed the
+reverts of the backend that ran `claude -p` with the backend.
 
 Usage:
     python3 scripts/verify/phase1_reverts.py [name-prefix ...]
@@ -40,9 +41,9 @@ def r(name, edits, tests):
     R.append((name, edits, tests))
 
 
-P, T, CLI, LLM, TR, WEB, REV = ('src/core/project.py', 'src/web/tasks.py', 'translate.py',
-                                'src/llm/cli.py', 'src/core/translator.py',
-                                'src/web/blueprints/review.py', 'src/web/blueprints/review.py')
+P, T, CLI, TR, WEB, REV = ('src/core/project.py', 'src/web/tasks.py', 'translate.py',
+                           'src/core/translator.py',
+                           'src/web/blueprints/review.py', 'src/web/blueprints/review.py')
 
 r('1 mutex per manager, not per project',
   [(P, 'mutex = _project_mutexes.get(key)', 'mutex = None')],
@@ -100,16 +101,6 @@ r('7 late run error after stop pauses the task',
   [(T, '                        if task.stop_event.is_set():\n                            break\n                        if task.cancel_event is generation:',
     '                        if task.cancel_event is generation:')],
   ['tests/test_web.py::TestStopThenLateRunError'])
-r('8 KeyboardInterrupt leaves the child running',
-  [(LLM, '        # Also when the program itself has ended: what it started may still run\n        stdout, stderr = _kill_group(proc)\n',
-    '        stdout = stderr = None\n')],
-  ['tests/test_llm.py::TestRunProcessExceptionalExit::test_keyboard_interrupt_kills_child'])
-r('8 unbounded wait after the kill',
-  [(LLM, 'proc.communicate(timeout=KILL_WAIT_SECONDS)', 'proc.communicate()')],
-  ['tests/test_llm.py::TestRunProcessExceptionalExit::test_kill_wait_is_bounded_when_a_descendant_keeps_the_pipes'])
-r('8 no exit hook',
-  [(LLM, 'atexit.register(_kill_live_groups)', '')],
-  ['tests/test_llm.py::TestRunProcessExceptionalExit::test_children_killed_when_interpreter_exits'])
 r('9 failure log write error propagates',
   [(TR, '        try:\n            write_failure_log(log_dir, segment_id, outcome.model, outcome.failure)\n        except OSError as e:\n            logger.error("無法寫入失敗紀錄 %s: %s", segment_id, e)',
     '        write_failure_log(log_dir, segment_id, outcome.model, outcome.failure)')],
@@ -122,17 +113,6 @@ r('9 CLI worker dies on an unexpected exception',
   [(TR, '    except Exception as e:  # noqa: BLE001 - the segment fails, the run goes on\n        logger.exception("未預期的錯誤: %s", seg.segment_id)\n        prompt = _request_text(engine, seg, glossary_text, context, brief) if context else \'\'\n        return unexpected_error_outcome(model, e, prompt)\n', '')],
   ['tests/test_cli.py::TestCLIUnexpectedErrors::test_unexpected_worker_exception',
    'tests/test_cli.py::TestCLILock::test_lock_released_on_error'])
-r('10 no cancel check before the start',
-  [(LLM, "    if cancel is not None and cancel.is_set():\n        raise CancelledError('cancelled')\n    deadline", '    deadline')],
-  ['tests/test_llm.py::TestRunProcessCancelAndDeadline::test_cancelled_before_start_starts_nothing'])
-r('10 wait not bounded by the deadline',
-  [(LLM, 'wait = min(POLL_SECONDS, max(0.0, deadline - time.monotonic()))', 'wait = POLL_SECONDS'),
-   (LLM, '            if time.monotonic() > deadline:\n                raise subprocess.TimeoutExpired(cmd, timeout,\n                                                output=stdout[:KEPT_OUTPUT_CHARS],\n                                                stderr=stderr[:KEPT_OUTPUT_CHARS])\n', '')],
-  ['tests/test_llm.py::TestRunProcessCancelAndDeadline::test_deadline_not_stretched_by_poll_interval'])
-r('10 output of a cancelled call accepted',
-  [(LLM, "            # Finished: still refuse the output of a cancelled or late call\n            if cancel is not None and cancel.is_set():\n                raise CancelledError('cancelled')\n",
-    '')],
-  ['tests/test_llm.py::TestRunProcessCancelAndDeadline::test_output_of_call_cancelled_meanwhile_is_refused'])
 r('11 review save ignores a refused save',
   [('src/web/templates/project/review.html',
     "        } else {\n            showSaveError(segId, r, data);\n        }\n    }))\n    .catch(err => showSaveError(segId, null, {error: err.message}));\n}\n\nfunction approveSegment",
@@ -147,7 +127,7 @@ r('22 retry button rendered by the server only',
   ['tests/test_web.py::TestTemplatesHandleErrors'])
 r('12 model list from the Claude module',
   [(TR, '    return [asdict(m) for m in llm.backend_for(backend).list_models()]',
-    '    from src.llm.claude_cli import MODELS\n    return [asdict(m) for m in MODELS]')],
+    '    from src.llm.claude_sdk import MODELS\n    return [asdict(m) for m in MODELS]')],
   ['tests/test_web.py::TestBackendModels', 'tests/test_cli.py::TestCLIBackendModels'])
 r('12 engine default model hard-coded',
   [(TR, 'self.model = model if model is not None else self.backend.default_model',
@@ -160,15 +140,6 @@ r('13 messages in the failure log unbounded',
   [(TR, "f'=== attempt {i}: {message[:ERROR_MESSAGE_CHARS]} ==='", "f'=== attempt {i}: {message} ==='"),
    (TR, "f'error: {str(error)[:ERROR_MESSAGE_CHARS]}'", "f'error: {error}'")],
   ['tests/test_translator.py::TestBoundedErrorText'])
-r('13 stderr quoted whole in the Claude error',
-  [('src/llm/claude_cli.py', "f'{stderr.strip()[:ERROR_CHARS]}')", "f'{stderr.strip()}')")],
-  ['tests/test_llm.py::TestClassificationOfReplies::test_error_messages_bounded'])
-r('14 timeout drops the output',
-  [(LLM, "                                 raw=(_text(e.output) + _text(e.stderr))[:KEPT_OUTPUT_CHARS])", "                                 )")],
-  ['tests/test_llm.py::TestTimeoutKeepsOutput'])
-r('15 missing program is a per-segment error',
-  [(LLM, '            raise BackendUnavailableError(', '            raise LLMError(')],
-  ['tests/test_llm.py::TestBackendUnavailable', 'tests/test_llm.py::TestCLIBackendComplete::test_missing_program_is_not_transient'])
 r('16 dropped result sends a success event',
   [(T, '            self._record(task, res.segment_id, outcome, \'dropped\', \'edited_during_call\')\n            outcome = None\n',
     '            self._record(task, res.segment_id, outcome, \'dropped\', \'edited_during_call\')\n')],
@@ -196,12 +167,6 @@ r('19 extraction stop drops earlier terms',
 r('19 CLI extraction stop not caught',
   [(CLI, '        except ExtractionError as e:\n            # Keep what the finished batches found', '        except ZeroDivisionError as e:\n            # Keep what the finished batches found')],
   ['tests/test_cli.py::TestCLIGlossaryExtractStop'])
-r('19 long successful replies searched for error phrases',
-  [('src/llm/claude_cli.py', 'if result.returncode != 0 or len(stdout) <= SHORT_REPLY_CHARS:', 'if True:')],
-  ['tests/test_llm.py::TestClassificationOfReplies'])
-r('19 short successful replies not searched',
-  [('src/llm/claude_cli.py', 'if result.returncode != 0 or len(stdout) <= SHORT_REPLY_CHARS:', 'if result.returncode != 0:')],
-  ['tests/test_llm.py::TestClassificationOfReplies', 'tests/test_llm.py::TestClaudeCLIClassification'])
 r('20 no round trip in the check',
   [('scripts/verify/phase1_load_projects.py', "    if result == 'differs':\n        problems.append", "    if False:\n        problems.append")],
   ['tests/test_verify_scripts.py::TestLoadCheckRoundTrip'])
@@ -226,7 +191,7 @@ r('25 explicitly queued reviewed segment skipped',
 
 # --- Review round 2 ---------------------------------------------------------------
 
-CL, PR, TRL, TPL = ('src/llm/claude_cli.py', 'src/web/blueprints/projects.py',
+PR, TRL, TPL = ('src/web/blueprints/projects.py',
                     'src/web/blueprints/translation.py', 'src/web/templates/project/translation.html')
 
 r('R2-1 transaction without the file lock',
@@ -240,28 +205,10 @@ r('R2-3 CLI workers started outside the protected block',
   [(CLI, '    try:\n        # Started inside the try: if a later start fails or is interrupted,\n        # the workers already running are stopped and joined below\n        for i in range(actual_workers):\n            # Daemon: a second Ctrl-C ends the process without waiting for them\n            t = threading.Thread(target=worker, args=(i,), daemon=True)\n            t.start()\n            threads.append(t)\n\n        while',
     '    for i in range(actual_workers):\n        t = threading.Thread(target=worker, args=(i,), daemon=True)\n        t.start()\n        threads.append(t)\n    try:\n        while')],
   ['tests/test_cli.py::TestRound2WorkerStartup'])
-r('R2-4 every start error stops the run',
-  [(LLM, "            if isinstance(e, (FileNotFoundError, PermissionError)) or e.errno == errno.ENOEXEC:",
-    '            if True:')],
-  ['tests/test_llm.py::TestRound2StartErrors', 'tests/test_translator.py::TestRound2StartErrorFailsSegment'])
 r('R2-5 unexpected exception escapes the entry point',
   [(TR, '    except Exception as e:  # noqa: BLE001 - the segment fails, the run goes on\n        logger.exception("未預期的錯誤: %s", seg.segment_id)\n        prompt = _request_text(engine, seg, glossary_text, context, brief) if context else \'\'\n        return unexpected_error_outcome(model, e, prompt)\n', '')],
   ['tests/test_translator.py::TestRound2UnexpectedErrorInEntryPoint',
    'tests/test_cli.py::TestCLIUnexpectedErrors::test_unexpected_worker_exception'])
-r('R2-6 group left alone when the parent has exited',
-  [(LLM, '        stdout, stderr = _kill_group(proc)\n        if isinstance(e',
-    "        stdout = stderr = ''\n        if proc.returncode is None:\n            stdout, stderr = _kill_group(proc)\n        if isinstance(e")],
-  ['tests/test_llm.py::TestRound2GroupKilledAfterParentExit'])
-r('R2-7 start not refused after the exit hook',
-  [(LLM, "        if _shutting_down:\n            raise CancelledError('shutting down')\n", '')],
-  ['tests/test_llm.py::TestRound2ExitHook'])
-r('R2-7 exit hook sets no flag',
-  [(LLM, '        _shutting_down = True\n        groups', '        groups')],
-  ['tests/test_llm.py::TestRound2ExitHook'])
-r('R2-9 output dropped when the pipes are given up',
-  [(LLM, '        stdout, stderr = _decoded(e.output), _decoded(e.stderr)', "        stdout = stderr = ''")],
-  ['tests/test_llm.py::TestRound2PartialOutputAfterKill',
-   'tests/test_llm.py::TestRunProcessExceptionalExit::test_kill_wait_is_bounded_when_a_descendant_keeps_the_pipes'])
 r('R2-10 web success removes the log before acceptance',
   [(T, '        outcome = res.outcome\n        if outcome is None:',
     "        outcome = res.outcome\n        if outcome is not None and outcome.status == SegmentStatus.TRANSLATED:\n            record_failure_log(os.path.join(pm.project_dir, 'log'), res.segment_id, outcome)\n        if outcome is None:")],
@@ -291,9 +238,6 @@ r('R2-12 stored model not shown',
 r('R2-13 Unicode in the file name',
   [(TR, "re.sub(r'[^A-Za-z0-9_.-]', '_', segment_id)", "re.sub(r'[^\\w.-]', '_', segment_id)")],
   ['tests/test_translator.py::TestRound2FailureLogNameBytes'])
-r('R2-15 echoed phrase taken for an error',
-  [(CL, "        echoed = prompt.lower() if result.returncode == 0 else ''", "        echoed = ''")],
-  ['tests/test_llm.py::TestRound2RequestEcho', 'tests/test_translator.py::TestRound2CodeEchoingAnErrorPhrase'])
 r('R2-16 no project check before the lock',
   [(T, "            # No lock file in a directory that is not (or no longer) a project\n            if not os.path.isfile(os.path.join(project_dir, ProjectManager.PROJECT_FILE)):\n                raise FileNotFoundError('專案不存在')\n", '')],
   ['tests/test_web.py::TestRound2StartChecks'])
@@ -314,10 +258,6 @@ r('R2-19 lock descriptor leaked when the holder cannot be read',
 r('R2-20 stale and skipped results reported as unsaved',
   [(T, '                if (res.outcome is not None\n                        and task.pm._find(res.segment_id).revision == res.revision):\n', '                if True:\n')],
   ['tests/test_web.py::TestRound2UnsavedReport::test_skipped_result_in_queue_not_reported'])
-r('R2-21 rate-limit message cut from long stdout',
-  [(CL, '            source = stderr if _RATE_LIMIT_PATTERN.search(stderr) else stdout\n            return RateLimitError(source.strip()[:ERROR_CHARS])',
-    '            return RateLimitError(searched.strip()[:ERROR_CHARS])')],
-  ['tests/test_llm.py::TestRound2RateLimitMessage'])
 
 FAKE = 'src/llm/fake.py'
 r('R3-1 project replaced before the lock is taken',
@@ -331,13 +271,6 @@ r('R3-2 stopped event leaves state and stream',
   [(TPL, "                this.state = 'stopped';\n                this.autoResume = false;\n                this.currentSegment = null;\n                this.refreshFailedCount();\n                this.eventSource.close();\n                this.eventSource = null;\n",
     '                this.refreshFailedCount();\n')],
   ['tests/test_web.py::TestRound3StoppedTaskRestartable'])
-r('R3-3 echo rule hides stderr',
-  [(CL, '            return (pattern.search(stderr) is not None\n                    or any(m.group(0).lower() not in echoed for m in pattern.finditer(searched)))',
-    '            return any(m.group(0).lower() not in echoed for m in pattern.finditer(searched + stderr))')],
-  ['tests/test_llm.py::TestRound3StderrNotEchoSuppressed'])
-r('R3-4 resource errors at start fail the segment',
-  [(LLM, '            if e.errno in RESOURCE_ERRNOS:', '            if False:')],
-  ['tests/test_llm.py::TestRound3ResourceErrors'])
 r('R3-5 unstarted workers joined',
   [(T, '                try:\n                    t.start()\n                except BaseException:\n                    with task._lock:\n                        task.active_workers -= num_workers - i  # never started\n                    raise\n                task._threads.append(t)\n',
     '                task._threads.append(t)\n                t.start()\n')],
@@ -353,9 +286,6 @@ r('R3-6 cursor taken after the snapshot',
 r('R3-6 page ignores the initial error',
   [(TPL, '                    if (data.error) this.error = data.error;\n', '')],
   ['tests/test_web.py::TestRound3InitialStatusError'])
-r('R3-7 strict decoding of the output',
-  [(LLM, "encoding='utf-8', errors='replace',", 'text=True,')],
-  ['tests/test_llm.py::TestRound3UndecodableOutput', 'tests/test_translator.py::TestRound3UnexpectedFailureLog'])
 r('R3-7 unexpected failure without diagnostics',
   [(TR, "blocking=True)],\n        failure=TranslationError(detail, code='unexpected', prompt=prompt,\n                                 attempts=[(f'{type(error).__name__}: {error}', trace)],\n                                 calls=calls, split=split),\n        calls=calls, split=split)",
     'blocking=True)], calls=calls, split=split)')],
@@ -396,13 +326,6 @@ r('R3-11 delete takes the lock of a directory without project.json',
 r('R3-11 review endpoints answer 500 for a missing project',
   [(REV, '@review_bp.errorhandler(FileNotFoundError)\n', '')],
   ['tests/test_web.py::TestRound3MissingProject'])
-r('R3-12 late finish keeps unbounded output',
-  [(LLM, 'output=stdout[:KEPT_OUTPUT_CHARS],\n                                                stderr=stderr[:KEPT_OUTPUT_CHARS])',
-    'output=stdout, stderr=stderr)')],
-  ['tests/test_llm.py::TestRound3TimeoutOutputBounded'])
-r('R3-12 timeout raw not bounded',
-  [(LLM, 'raw=(_text(e.output) + _text(e.stderr))[:KEPT_OUTPUT_CHARS])', 'raw=(_text(e.output) + _text(e.stderr)))')],
-  ['tests/test_llm.py::TestRound3TimeoutOutputBounded'])
 
 r('R4-1 re-translation applied to a replaced project',
   [(REV, '            if current is None or (current.html, current.text) != source:\n',

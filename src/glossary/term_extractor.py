@@ -1,4 +1,4 @@
-"""Term extractor - uses Claude CLI to extract technical terms from text."""
+"""Term extractor - uses the project's model provider to extract technical terms from text."""
 
 from __future__ import annotations
 

@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import src.llm as llm
-from src.llm.cli import IMAGES_UNSUPPORTED_MESSAGE
+
+# A provider none of whose models takes images
+IMAGES_UNSUPPORTED_MESSAGE = '目前不支援圖片'
 
 DEFAULTS = {
     'rebuild_provider': 'copilot',
@@ -26,6 +28,8 @@ DEFAULTS = {
 
 # The two models of a page, each with its own provider, model and effort
 ROLES = ('rebuild', 'check')
+# The model of both roles on a provider that does not have the one of DEFAULTS
+ROLE_MODELS = {'claude': 'opus'}
 
 # The settings that go into a page's inputs digest (see page_settings):
 # changing one redoes the pages
@@ -68,11 +72,11 @@ def merge(stored: dict | None, overrides: dict) -> dict:
 
 def role_default(role: str, provider: str) -> dict:
     """The model and effort settings of a role on `provider`: the role's
-    default model when the provider has it, else the provider's default."""
+    default model when the provider has it, else the provider's (ROLE_MODELS)."""
     backend = llm.backend_for(provider)
     model = DEFAULTS[f'{role}_model']
     if model not in [m.alias for m in backend.list_models()]:
-        model = backend.default_model
+        model = ROLE_MODELS.get(provider, backend.default_model)
     return {f'{role}_model': model, f'{role}_effort': DEFAULTS[f'{role}_effort']}
 
 

@@ -1,8 +1,7 @@
 """Tests for translation engine module."""
 
-import subprocess
 import pytest
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 
 from src.core.segmenter import SegmentType
 from src.core.translator import (
@@ -13,41 +12,35 @@ from src.core.translator import (
 )
 from src.core.project import SegmentState
 from src.glossary.glossary_manager import GlossaryEntry
+from src.llm import CallTimeoutError, TransientError
+from tests.conftest import CLAUDE_CALL, reply_of, sent
 
 
 class TestTranslationEngine:
 
     def test_successful_translation(self):
         engine = TranslationEngine()
-        mock_result = MagicMock()
-        mock_result.returncode = 0
-        mock_result.stdout = '這是翻譯結果。'
+        mock_result = reply_of('這是翻譯結果。')
 
-        with patch('src.llm.cli.run_process', return_value=mock_result) as mock_run:
+        with patch(CLAUDE_CALL, return_value=mock_result) as mock_run:
             result = engine.translate('This is the source text.')
 
         assert result == '這是翻譯結果。'
         mock_run.assert_called_once()
 
-        call_args = mock_run.call_args
-        cmd = call_args[0][0]
-        assert cmd[0] == 'claude'
-        assert cmd[1] == '-p'
-        prompt = cmd[2]
+        prompt = sent(mock_run)[-1]
         assert '繁體中文' in prompt
         assert '台灣' in prompt
         assert 'This is the source text.' in prompt
 
     def test_prompt_contains_key_instructions(self):
         engine = TranslationEngine()
-        mock_result = MagicMock()
-        mock_result.returncode = 0
-        mock_result.stdout = '翻譯'
+        mock_result = reply_of('翻譯')
 
-        with patch('src.llm.cli.run_process', return_value=mock_result) as mock_run:
+        with patch(CLAUDE_CALL, return_value=mock_result) as mock_run:
             engine.translate('test')
 
-        prompt = mock_run.call_args[0][0][2]
+        prompt = sent(mock_run)[-1]
         assert '台灣' in prompt
         assert '括號' in prompt
         assert 'LaTeX' in prompt
@@ -55,15 +48,11 @@ class TestTranslationEngine:
     def test_retry_on_nonzero_exit(self):
         engine = TranslationEngine(max_calls=3)
 
-        fail_result = MagicMock()
-        fail_result.returncode = 1
-        fail_result.stderr = 'error'
+        fail_result = TransientError('error')
 
-        success_result = MagicMock()
-        success_result.returncode = 0
-        success_result.stdout = '翻譯結果'
+        success_result = reply_of('翻譯結果')
 
-        with patch('src.llm.cli.run_process',
+        with patch(CLAUDE_CALL,
                    side_effect=[fail_result, success_result]) as mock_run:
             result = engine.translate('test')
 
@@ -73,26 +62,20 @@ class TestTranslationEngine:
     def test_fail_after_max_calls(self):
         engine = TranslationEngine(max_calls=2)
 
-        fail_result = MagicMock()
-        fail_result.returncode = 1
-        fail_result.stderr = 'persistent error'
+        fail_result = TransientError('persistent error')
 
-        with patch('src.llm.cli.run_process', return_value=fail_result):
+        with patch(CLAUDE_CALL, side_effect=fail_result):
             with pytest.raises(TranslationError, match="failed after 2 attempts"):
                 engine.translate('test')
 
     def test_retry_on_empty_output(self):
         engine = TranslationEngine(max_calls=2)
 
-        empty_result = MagicMock()
-        empty_result.returncode = 0
-        empty_result.stdout = ''
+        empty_result = reply_of('')
 
-        success_result = MagicMock()
-        success_result.returncode = 0
-        success_result.stdout = '翻譯結果'
+        success_result = reply_of('翻譯結果')
 
-        with patch('src.llm.cli.run_process',
+        with patch(CLAUDE_CALL,
                    side_effect=[empty_result, success_result]):
             result = engine.translate('test')
 
@@ -101,106 +84,51 @@ class TestTranslationEngine:
     def test_fail_on_all_empty(self):
         engine = TranslationEngine(max_calls=2)
 
-        empty_result = MagicMock()
-        empty_result.returncode = 0
-        empty_result.stdout = '   '
+        empty_result = reply_of('   ')
 
-        with patch('src.llm.cli.run_process', return_value=empty_result):
+        with patch(CLAUDE_CALL, return_value=empty_result):
             with pytest.raises(TranslationError, match="Empty translation"):
                 engine.translate('test')
 
     def test_timeout_handling(self):
         engine = TranslationEngine(max_calls=2)
 
-        with patch('src.llm.cli.run_process',
-                   side_effect=subprocess.TimeoutExpired(cmd='claude', timeout=120)):
+        with patch(CLAUDE_CALL,
+                   side_effect=CallTimeoutError('claude timed out after 120 s')):
             with pytest.raises(TranslationError, match="timed out"):
                 engine.translate('test')
 
     def test_timeout_then_success(self):
         engine = TranslationEngine(max_calls=3)
 
-        success_result = MagicMock()
-        success_result.returncode = 0
-        success_result.stdout = '成功'
+        success_result = reply_of('成功')
 
-        with patch('src.llm.cli.run_process',
+        with patch(CLAUDE_CALL,
                    side_effect=[
-                       subprocess.TimeoutExpired(cmd='claude', timeout=120),
+                       CallTimeoutError('claude timed out after 120 s'),
                        success_result,
                    ]):
             result = engine.translate('test')
 
         assert result == '成功'
 
-    def test_subprocess_called_with_timeout(self):
+    def test_called_with_timeout(self):
         engine = TranslationEngine()
-        mock_result = MagicMock()
-        mock_result.returncode = 0
-        mock_result.stdout = '翻譯'
+        mock_result = reply_of('翻譯')
 
-        with patch('src.llm.cli.run_process', return_value=mock_result) as mock_run:
+        with patch(CLAUDE_CALL, return_value=mock_result) as mock_run:
             engine.translate('test')
 
-        # run_process always captures text output; only the timeout is passed
-        call_kwargs = mock_run.call_args[1]
-        assert call_kwargs['timeout'] == 180
-
-
-class TestSubprocessIsolation:
-
-    def test_subprocess_runs_in_temp_dir(self):
-        """subprocess.run should use cwd=tempfile.gettempdir() to isolate from git context."""
-        import tempfile
-
-        engine = TranslationEngine()
-        mock_result = MagicMock()
-        mock_result.returncode = 0
-        mock_result.stdout = '翻譯'
-
-        with patch('src.llm.cli.run_process', return_value=mock_result) as mock_run:
-            engine.translate('test')
-
-        call_kwargs = mock_run.call_args[1]
-        assert call_kwargs['cwd'] == tempfile.gettempdir()
+        assert mock_run.call_args[0][0].timeout == 180
 
 
 class TestRateLimitDetection:
-
-    def test_rate_limit_in_stdout(self):
-        engine = TranslationEngine(max_calls=3)
-
-        mock_result = MagicMock()
-        mock_result.returncode = 0
-        mock_result.stdout = "You've hit your limit · resets 8pm (Asia/Taipei)"
-        mock_result.stderr = ''
-
-        with patch('src.llm.cli.run_process', return_value=mock_result):
-            with pytest.raises(RateLimitError):
-                engine.translate('test')
-
-    def test_rate_limit_in_stderr(self):
-        engine = TranslationEngine(max_calls=3)
-
-        mock_result = MagicMock()
-        mock_result.returncode = 1
-        mock_result.stdout = ''
-        mock_result.stderr = "You've hit your limit · resets 8pm (Asia/Taipei)"
-
-        with patch('src.llm.cli.run_process', return_value=mock_result):
-            with pytest.raises(RateLimitError):
-                engine.translate('test')
 
     def test_rate_limit_no_retry(self):
         """Rate limit should raise immediately without retrying."""
         engine = TranslationEngine(max_calls=3)
 
-        mock_result = MagicMock()
-        mock_result.returncode = 0
-        mock_result.stdout = "You've hit your limit · resets 8pm (Asia/Taipei)"
-        mock_result.stderr = ''
-
-        with patch('src.llm.cli.run_process', return_value=mock_result) as mock_run:
+        with patch(CLAUDE_CALL, side_effect=RateLimitError('limit')) as mock_run:
             with pytest.raises(RateLimitError):
                 engine.translate('test')
 
@@ -260,58 +188,50 @@ class TestSegmentTypePrompts:
 
     def test_code_uses_code_prompt(self):
         engine = TranslationEngine()
-        mock_result = MagicMock()
-        mock_result.returncode = 0
-        mock_result.stdout = 'def hello():\n    # 這是註解\n    print("Hello")'
+        mock_result = reply_of('def hello():\n    # 這是註解\n    print("Hello")')
 
-        with patch('src.llm.cli.run_process', return_value=mock_result) as mock_run:
+        with patch(CLAUDE_CALL, return_value=mock_result) as mock_run:
             engine.translate('def hello():\n    # This is a comment\n    print("Hello")',
                            segment_type=SegmentType.CODE)
 
-        prompt = mock_run.call_args[0][0][2]
+        prompt = sent(mock_run)[-1]
         assert '註解' in prompt
 
     def test_text_with_html_uses_html_prompt(self):
         """Text segments with HTML should use TEXT_HTML_PROMPT."""
         engine = TranslationEngine()
-        mock_result = MagicMock()
-        mock_result.returncode = 0
-        mock_result.stdout = '<h1 k="1">標題</h1>'
+        mock_result = reply_of('<h1 k="1">標題</h1>')
 
         html = '<h1>Introduction</h1>'
-        with patch('src.llm.cli.run_process', return_value=mock_result) as mock_run:
+        with patch(CLAUDE_CALL, return_value=mock_result) as mock_run:
             engine.translate('Introduction', segment_type=SegmentType.TEXT, html=html)
 
-        prompt = mock_run.call_args[0][0][2]
+        prompt = sent(mock_run)[-1]
         assert 'HTML 標籤結構' in prompt
         assert '<h1 k="1">Introduction</h1>' in prompt
 
     def test_glossary_included_in_prompt(self):
         engine = TranslationEngine()
-        mock_result = MagicMock()
-        mock_result.returncode = 0
-        mock_result.stdout = '翻譯'
+        mock_result = reply_of('翻譯')
 
         glossary = 'machine learning → 機器學習\ndeep learning → 深度學習'
-        with patch('src.llm.cli.run_process', return_value=mock_result) as mock_run:
+        with patch(CLAUDE_CALL, return_value=mock_result) as mock_run:
             engine.translate('test', glossary_text=glossary)
 
-        prompt = mock_run.call_args[0][0][2]
+        prompt = sent(mock_run)[-1]
         assert '術語表（' in prompt
         assert 'machine learning → 機器學習' in prompt
 
     def test_context_included_in_prompt(self):
         engine = TranslationEngine()
-        mock_result = MagicMock()
-        mock_result.returncode = 0
-        mock_result.stdout = '翻譯'
+        mock_result = reply_of('翻譯')
 
-        with patch('src.llm.cli.run_process', return_value=mock_result) as mock_run:
+        with patch(CLAUDE_CALL, return_value=mock_result) as mock_run:
             engine.translate('current text',
                            context_before='previous text',
                            context_after='next text')
 
-        prompt = mock_run.call_args[0][0][2]
+        prompt = sent(mock_run)[-1]
         assert '前文參考' in prompt
         assert 'previous text' in prompt
         assert '後文參考' in prompt
@@ -360,15 +280,13 @@ class TestHTMLMode:
 
     def test_text_with_html_uses_html_prompt(self):
         engine = TranslationEngine()
-        mock_result = MagicMock()
-        mock_result.returncode = 0
-        mock_result.stdout = '<p k="1">翻譯結果</p>'
+        mock_result = reply_of('<p k="1">翻譯結果</p>')
 
         html = '<p>Source text</p>'
-        with patch('src.llm.cli.run_process', return_value=mock_result) as mock_run:
+        with patch(CLAUDE_CALL, return_value=mock_result) as mock_run:
             result = engine.translate('Source text', segment_type=SegmentType.TEXT, html=html)
 
-        prompt = mock_run.call_args[0][0][2]
+        prompt = sent(mock_run)[-1]
         assert 'HTML 標籤結構' in prompt
         assert '<p k="1">Source text</p>' in prompt
         # Should preserve HTML in response (no markdown stripping)
@@ -376,26 +294,22 @@ class TestHTMLMode:
 
     def test_text_without_html_uses_plain_prompt(self):
         engine = TranslationEngine()
-        mock_result = MagicMock()
-        mock_result.returncode = 0
-        mock_result.stdout = '翻譯結果'
+        mock_result = reply_of('翻譯結果')
 
-        with patch('src.llm.cli.run_process', return_value=mock_result) as mock_run:
+        with patch(CLAUDE_CALL, return_value=mock_result) as mock_run:
             engine.translate('Source text', segment_type=SegmentType.TEXT)
 
-        prompt = mock_run.call_args[0][0][2]
+        prompt = sent(mock_run)[-1]
         assert '原文：' in prompt
 
     def test_code_ignores_html_param(self):
         engine = TranslationEngine()
-        mock_result = MagicMock()
-        mock_result.returncode = 0
-        mock_result.stdout = 'code'
+        mock_result = reply_of('code')
 
-        with patch('src.llm.cli.run_process', return_value=mock_result) as mock_run:
+        with patch(CLAUDE_CALL, return_value=mock_result) as mock_run:
             engine.translate('code', segment_type=SegmentType.CODE, html='<pre><code>code</code></pre>')
 
-        prompt = mock_run.call_args[0][0][2]
+        prompt = sent(mock_run)[-1]
         assert '註解' in prompt
 
     def test_html_mode_preserves_html_tags(self):
@@ -417,17 +331,15 @@ class TestHTMLMode:
 
     def test_html_prompt_includes_glossary(self):
         engine = TranslationEngine()
-        mock_result = MagicMock()
-        mock_result.returncode = 0
-        mock_result.stdout = '<p k="1">翻譯</p>'
+        mock_result = reply_of('<p k="1">翻譯</p>')
 
         glossary = 'machine learning → 機器學習'
         html = '<p>Machine learning is important.</p>'
-        with patch('src.llm.cli.run_process', return_value=mock_result) as mock_run:
+        with patch(CLAUDE_CALL, return_value=mock_result) as mock_run:
             engine.translate('Machine learning is important.',
                            segment_type=SegmentType.TEXT, html=html, glossary_text=glossary)
 
-        prompt = mock_run.call_args[0][0][2]
+        prompt = sent(mock_run)[-1]
         assert '術語表（' in prompt
         assert 'machine learning → 機器學習' in prompt
         assert 'HTML 標籤結構' in prompt
@@ -446,45 +358,35 @@ class TestModelSelection:
         assert 'opus' in aliases
         assert 'haiku' in aliases
 
-    def test_custom_model_passed_to_subprocess(self):
+    def test_custom_model_passed_to_the_backend(self):
         engine = TranslationEngine(model='opus')
-        mock_result = MagicMock()
-        mock_result.returncode = 0
-        mock_result.stdout = '翻譯'
+        mock_result = reply_of('翻譯')
 
-        with patch('src.llm.cli.run_process', return_value=mock_result) as mock_run:
+        with patch(CLAUDE_CALL, return_value=mock_result) as mock_run:
             engine.translate('test')
 
-        cmd = mock_run.call_args[0][0]
-        assert '--model' in cmd
-        assert 'opus' in cmd
+        assert mock_run.call_args[0][0].model == 'opus'
 
-    def test_default_model_passed_to_subprocess(self):
+    def test_default_model_passed_to_the_backend(self):
         engine = TranslationEngine()
-        mock_result = MagicMock()
-        mock_result.returncode = 0
-        mock_result.stdout = '翻譯'
+        mock_result = reply_of('翻譯')
 
-        with patch('src.llm.cli.run_process', return_value=mock_result) as mock_run:
+        with patch(CLAUDE_CALL, return_value=mock_result) as mock_run:
             engine.translate('test')
 
-        cmd = mock_run.call_args[0][0]
-        from src.llm.claude_cli import LEAN_FLAGS
-        assert cmd == ['claude', '-p', mock_run.call_args[0][0][2], '--model', 'sonnet'] + list(LEAN_FLAGS)
+        assert mock_run.call_args[0][0].model == 'sonnet'
 
     def test_model_changeable_between_calls(self):
         engine = TranslationEngine(model='sonnet')
-        mock_result = MagicMock()
-        mock_result.returncode = 0
-        mock_result.stdout = '翻譯'
+        mock_result = reply_of('翻譯')
 
-        with patch('src.llm.cli.run_process', return_value=mock_result) as mock_run:
+        with patch(CLAUDE_CALL, return_value=mock_result) as mock_run:
             engine.translate('test')
-            assert mock_run.call_args[0][0][4] == 'sonnet'
+            assert mock_run.call_args[0][0].model == 'sonnet'
 
             engine.model = 'haiku'
             engine.translate('test')
-            assert mock_run.call_args[0][0][4] == 'haiku'
+            assert mock_run.call_args[0][0].model == 'haiku'
 
 
 # A long one-line source, used where the reply is only a commentary line
@@ -509,12 +411,9 @@ class TestCodeResponseCleaning:
 
     def test_code_translate_keeps_code_and_first_line_indent(self):
         engine = TranslationEngine()
-        mock_result = MagicMock()
-        mock_result.returncode = 0
-        mock_result.stdout = CODE_SAMPLE + '\n'
-        mock_result.stderr = ''
+        mock_result = reply_of(CODE_SAMPLE + '\n')
 
-        with patch('src.llm.cli.run_process', return_value=mock_result):
+        with patch(CLAUDE_CALL, return_value=mock_result):
             result = engine.translate(CODE_SAMPLE, segment_type=SegmentType.CODE)
 
         assert result == CODE_SAMPLE
@@ -610,11 +509,8 @@ class TestCodeResponseCleaning:
 
     def _translate(self, stdout, text='x', **kwargs):
         engine = TranslationEngine()
-        mock_result = MagicMock()
-        mock_result.returncode = 0
-        mock_result.stdout = stdout
-        mock_result.stderr = ''
-        with patch('src.llm.cli.run_process', return_value=mock_result):
+        mock_result = reply_of(stdout)
+        with patch(CLAUDE_CALL, return_value=mock_result):
             return engine.translate(text, **kwargs)
 
     def test_text_without_html_gets_markdown_stripped(self):
@@ -631,12 +527,9 @@ class TestCodeResponseCleaning:
 
     def test_code_translate_strips_preface_through_engine(self):
         engine = TranslationEngine()
-        mock_result = MagicMock()
-        mock_result.returncode = 0
-        mock_result.stdout = '看起來沒有註解需要翻譯：\n```python\n' + CODE_SAMPLE + '\n```\n'
-        mock_result.stderr = ''
+        mock_result = reply_of('看起來沒有註解需要翻譯：\n```python\n' + CODE_SAMPLE + '\n```\n')
 
-        with patch('src.llm.cli.run_process', return_value=mock_result):
+        with patch(CLAUDE_CALL, return_value=mock_result):
             result = engine.translate(CODE_SAMPLE, segment_type=SegmentType.CODE)
 
         assert result == CODE_SAMPLE
@@ -649,13 +542,9 @@ class TestCodeResponseCleaning:
     ])
     def test_code_reply_empty_after_cleanup_is_retried(self, reply):
         engine = TranslationEngine(max_calls=2)
-        empty, good = MagicMock(), MagicMock()
-        empty.returncode = good.returncode = 0
-        empty.stderr = good.stderr = ''
-        empty.stdout = reply
-        good.stdout = 'x = 1\n'
+        empty, good = reply_of(reply), reply_of('x = 1\n')
 
-        with patch('src.llm.cli.run_process',
+        with patch(CLAUDE_CALL,
                    side_effect=[empty, good]) as mock_run:
             assert engine.translate('x = 1', segment_type=SegmentType.CODE) == 'x = 1'
         assert mock_run.call_count == 2
@@ -664,13 +553,9 @@ class TestCodeResponseCleaning:
         # The source holds a fence, so the reply is not unwrapped; backticks
         # and a newline remain
         engine = TranslationEngine(max_calls=2)
-        empty, good = MagicMock(), MagicMock()
-        empty.returncode = good.returncode = 0
-        empty.stderr = good.stderr = ''
-        empty.stdout = '```\n```'
-        good.stdout = 'print("```")\n'
+        empty, good = reply_of('```\n```'), reply_of('print("```")\n')
 
-        with patch('src.llm.cli.run_process',
+        with patch(CLAUDE_CALL,
                    side_effect=[empty, good]) as mock_run:
             assert engine.translate('print("```")',
                                     segment_type=SegmentType.CODE) == 'print("```")'
@@ -683,22 +568,16 @@ class TestCodeResponseCleaning:
     ])
     def test_backtick_only_source_and_matching_reply_accepted(self, source, segment_type):
         engine = TranslationEngine(max_calls=1)
-        mock_result = MagicMock()
-        mock_result.returncode = 0
-        mock_result.stdout = source
-        mock_result.stderr = ''
+        mock_result = reply_of(source)
 
-        with patch('src.llm.cli.run_process', return_value=mock_result):
+        with patch(CLAUDE_CALL, return_value=mock_result):
             assert engine.translate(source, segment_type=segment_type) == source
 
     def test_text_reply_empty_after_cleanup_raises(self):
         engine = TranslationEngine(max_calls=1)
-        mock_result = MagicMock()
-        mock_result.returncode = 0
-        mock_result.stdout = '** **\n'   # markdown cleanup leaves only a space
-        mock_result.stderr = ''
+        mock_result = reply_of('** **\n')   # markdown cleanup leaves only a space
 
-        with patch('src.llm.cli.run_process', return_value=mock_result):
+        with patch(CLAUDE_CALL, return_value=mock_result):
             with pytest.raises(TranslationError, match='Empty translation'):
                 engine.translate('Some text.')
 
@@ -706,13 +585,9 @@ class TestCodeResponseCleaning:
     @pytest.mark.parametrize('html', ['', '<p>Some text.</p>'])
     def test_text_reply_only_fence_is_retried(self, reply, html):
         engine = TranslationEngine(max_calls=2)
-        empty, good = MagicMock(), MagicMock()
-        empty.returncode = good.returncode = 0
-        empty.stderr = good.stderr = ''
-        empty.stdout = reply
-        good.stdout = '<p k="1">一些文字。</p>\n' if html else '一些文字。\n'
+        empty, good = reply_of(reply), reply_of('<p k="1">一些文字。</p>\n' if html else '一些文字。\n')
 
-        with patch('src.llm.cli.run_process',
+        with patch(CLAUDE_CALL,
                    side_effect=[empty, good]) as mock_run:
             assert engine.translate('Some text.', html=html) == \
                 ('<p>一些文字。</p>' if html else '一些文字。')
@@ -720,12 +595,9 @@ class TestCodeResponseCleaning:
 
     def test_text_reply_only_fence_exhausts(self):
         engine = TranslationEngine(max_calls=2)
-        mock_result = MagicMock()
-        mock_result.returncode = 0
-        mock_result.stdout = '```html\n```\n'
-        mock_result.stderr = ''
+        mock_result = reply_of('```html\n```\n')
 
-        with patch('src.llm.cli.run_process',
+        with patch(CLAUDE_CALL,
                    return_value=mock_result) as mock_run:
             with pytest.raises(TranslationError, match='Empty translation'):
                 engine.translate('Some text.')
@@ -737,12 +609,9 @@ class TestCodeResponseCleaning:
         # line is not treated as empty (as on main). Phase 4: with HTML it
         # is not HTML, so it is refused
         engine = TranslationEngine(max_calls=1)
-        mock_result = MagicMock()
-        mock_result.returncode = 0
-        mock_result.stdout = '以下是翻譯結果：\n'
-        mock_result.stderr = ''
+        mock_result = reply_of('以下是翻譯結果：\n')
 
-        with patch('src.llm.cli.run_process', return_value=mock_result):
+        with patch(CLAUDE_CALL, return_value=mock_result):
             if html:
                 with pytest.raises(TranslationError) as e:
                     engine.translate(LONG_SOURCE, html=html)
@@ -753,12 +622,9 @@ class TestCodeResponseCleaning:
     def test_long_one_line_translation_starting_with_commentary_word_accepted(self):
         engine = TranslationEngine(max_calls=1)
         reply = '當然，這條規則也有例外，我們會在下一章更詳細地討論這些例外情況。'
-        mock_result = MagicMock()
-        mock_result.returncode = 0
-        mock_result.stdout = reply + '\n'
-        mock_result.stderr = ''
+        mock_result = reply_of(reply + '\n')
 
-        with patch('src.llm.cli.run_process', return_value=mock_result):
+        with patch(CLAUDE_CALL, return_value=mock_result):
             assert engine.translate(
                 'Of course, there are exceptions to this rule, and we will discuss '
                 'them in more detail in the next chapter.') == reply
@@ -773,22 +639,16 @@ class TestCodeResponseCleaning:
     ])
     def test_short_text_reply_accepted(self, source, reply):
         engine = TranslationEngine(max_calls=1)
-        mock_result = MagicMock()
-        mock_result.returncode = 0
-        mock_result.stdout = reply
-        mock_result.stderr = ''
+        mock_result = reply_of(reply)
 
-        with patch('src.llm.cli.run_process', return_value=mock_result):
+        with patch(CLAUDE_CALL, return_value=mock_result):
             assert engine.translate(source) == reply.strip()
 
     def test_code_whitespace_only_output_is_empty(self):
         engine = TranslationEngine(max_calls=1)
-        mock_result = MagicMock()
-        mock_result.returncode = 0
-        mock_result.stdout = '  \n\n'
-        mock_result.stderr = ''
+        mock_result = reply_of('  \n\n')
 
-        with patch('src.llm.cli.run_process', return_value=mock_result):
+        with patch(CLAUDE_CALL, return_value=mock_result):
             with pytest.raises(TranslationError, match='Empty translation'):
                 engine.translate('x = 1', segment_type=SegmentType.CODE)
 
@@ -1095,12 +955,12 @@ class TestRequestAndMessages:
         assert request.system == ''
         assert request.messages == [Message('user', prompt)]
 
-    def test_prompt_passed_to_cli_unchanged(self):
-        mock_result = MagicMock(returncode=0, stdout='<p k="1">譯文</p>', stderr='')
+    def test_prompt_passed_unchanged(self):
+        mock_result = reply_of('<p k="1">譯文</p>')
         engine = TranslationEngine()
-        with patch('src.llm.cli.run_process', return_value=mock_result) as mock_run:
+        with patch(CLAUDE_CALL, return_value=mock_result) as mock_run:
             engine.translate('Some text.')
-        assert mock_run.call_args[0][0][2] == engine._build_prompt('Some text.', SegmentType.TEXT)
+        assert sent(mock_run)[-1] == engine._build_prompt('Some text.', SegmentType.TEXT)
 
     def test_default_four_calls(self):
         fake = FakeBackend([TransientError('x')] * 4)
@@ -1157,8 +1017,6 @@ class TestFailureLogFormat:
 
 from src.core.translator import remove_failure_log
 from src.llm import BackendUnavailableError
-from src.llm.claude_cli import ClaudeCLI
-from src.llm.cli import ProcessResult
 
 
 class TestFailureLogNames:
@@ -1208,17 +1066,6 @@ class TestDiagnosticWriteFailure:
 
 class TestBoundedErrorText:
     """Item 13: response-derived text is bounded in the log and in the issue."""
-
-    def test_huge_stderr_through_claude_classification(self, tmp_path):
-        huge = 'E' * 3_000_000
-        seg = _seg()
-        engine = TranslationEngine(model='haiku', backend=ClaudeCLI())
-        with patch('src.llm.cli.run_process', return_value=ProcessResult(1, '', huge)):
-            outcome = _translated(engine, seg, [seg], str(tmp_path))
-        assert outcome.status == SegmentStatus.FAILED
-        assert len(outcome.issues[0].detail) <= 2000
-        size = os.path.getsize(failure_log_path(str(tmp_path), 'c1_seg0001'))
-        assert size < 4 * (20000 + 2000) + 20000  # four calls
 
     def test_huge_error_message_from_any_backend(self, tmp_path):
         seg = _seg()
@@ -1287,33 +1134,6 @@ class TestRound1Exact:
 
 # --- Review round 2 ---------------------------------------------------------------
 
-import errno
-
-
-def _claude_engine(monkeypatch, run):
-    """An engine on the real ClaudeCLI backend with run_process replaced."""
-    monkeypatch.setattr('src.llm.cli.run_process', run)
-    return TranslationEngine(model='haiku', backend=ClaudeCLI())
-
-
-class TestRound2StartErrorFailsSegment:
-    """Item 4: a start failure other than a missing program fails the segment."""
-
-    def test_e2big_is_a_failed_outcome(self, monkeypatch, tmp_path):
-        calls = []
-
-        def run(cmd, **kwargs):
-            calls.append(cmd)
-            raise OSError(errno.E2BIG, 'Argument list too long')
-
-        seg = _seg()
-        outcome = _translated(_claude_engine(monkeypatch, run), seg, [seg], str(tmp_path))
-        assert outcome.status == SegmentStatus.FAILED
-        assert outcome.issues[0].code == 'error'
-        assert 'could not be started' in outcome.issues[0].detail
-        assert len(calls) == 1  # not retried
-        assert os.path.exists(failure_log_path(str(tmp_path), 'c1_seg0001'))
-
 
 class TestRound2UnexpectedErrorInEntryPoint:
     """Item 5: an unexpected exception is a FAILED outcome for every caller."""
@@ -1326,15 +1146,6 @@ class TestRound2UnexpectedErrorInEntryPoint:
         assert outcome.model == 'haiku'
         assert outcome.issues[0].code == 'unexpected'
         assert "KeyError: 'missing'" in outcome.issues[0].detail
-
-    def test_undecodable_output(self, monkeypatch):
-        def run(cmd, **kwargs):
-            raise UnicodeDecodeError('utf-8', b'\xff', 0, 1, 'invalid start byte')
-
-        seg = _seg()
-        outcome = translate_segment(_claude_engine(monkeypatch, run), seg, [seg])
-        assert outcome.status == SegmentStatus.FAILED
-        assert outcome.issues[0].code == 'unexpected'
 
     def test_unexpected_exception_logged(self, caplog):
         seg = _seg()
@@ -1410,25 +1221,9 @@ class TestRound2FailureLogNameBytes:
         assert name.startswith('OEBPS_ch-1.x_seg0001-')
 
 
-class TestRound2CodeEchoingAnErrorPhrase:
-    """Item 15: a short code segment that mentions an error phrase translates."""
-
-    CODE = 'if err["type"] == "authentication_error":\n    refresh()'
-
-    def test_code_segment_translated(self, monkeypatch):
-        def run(cmd, **kwargs):
-            return ProcessResult(0, self.CODE, '')
-
-        seg = _seg(text=self.CODE, seg_type='code')
-        outcome = translate_segment(_claude_engine(monkeypatch, run), seg, [seg])
-        assert outcome.status == SegmentStatus.TRANSLATED
-        assert outcome.text == self.CODE
-
-
 # --- Review round 3 ---------------------------------------------------------------
 
 from src.core.translator import MAX_CONSECUTIVE_UNEXPECTED, UnexpectedStreak
-from src.llm.cli import run_process as _real_run_process  # before the autouse stub
 
 
 class TestRound3UnexpectedFailureLog:
@@ -1470,19 +1265,6 @@ class TestRound3UnexpectedFailureLog:
         monkeypatch.setattr(engine, '_build_prompt', build)
         outcome = translate_segment(engine, seg, [seg])
         assert outcome.failure.prompt == ''
-
-    def test_undecodable_output_through_the_real_process(self, monkeypatch, tmp_path):
-        import sys
-
-        def run(cmd, **kwargs):
-            return _real_run_process(
-                [sys.executable, '-c', 'import sys; sys.stdout.buffer.write(b\'<p k="1">\\xff\\xe8\\xad\\xaf</p>\')'],
-                **kwargs)
-
-        seg = _seg()
-        outcome = translate_segment(_claude_engine(monkeypatch, run), seg, [seg])
-        assert outcome.status == SegmentStatus.TRANSLATED
-        assert outcome.text == '<p>\ufffd譯</p>'
 
 
 class TestRound3UnexpectedStreak:

@@ -452,7 +452,7 @@ def test_models(client, converted):
     data = client.get('/api/conversion/models').get_json()
     copilot, claude = data['providers']
     assert (copilot['name'], claude['name']) == ('copilot', 'claude')
-    assert not any(m['images'] for m in claude['models'])
+    assert all(m['images'] for m in claude['models']) and claude['page_model'] == 'opus'
     models = {m['alias']: m for m in copilot['models']}
     assert data['defaults']['rebuild_provider'] == data['defaults']['check_provider'] == 'copilot'
     assert models[data['defaults']['rebuild_model']]['images']

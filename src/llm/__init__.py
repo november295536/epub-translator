@@ -8,12 +8,12 @@ from src.llm.base import (  # noqa: F401
     LLMResponse, Message, ModelInfo, RateLimitError, RefusalError,
     TransientError, Usage,
 )
-from src.llm.claude_cli import ClaudeCLI
+from src.llm.claude_sdk import ClaudeSDK
 from src.llm.copilot_sdk import CopilotSDK
 
 # The providers, by the name stored in a project (project.json `backend`), in
 # the order they are offered
-BACKENDS = {CopilotSDK.name: CopilotSDK, ClaudeCLI.name: ClaudeCLI}
+BACKENDS = {CopilotSDK.name: CopilotSDK, ClaudeSDK.name: ClaudeSDK}
 # The provider of new projects
 DEFAULT_PROVIDER = CopilotSDK.name
 # Names stored before 2.5.0, when a provider was called by its program
@@ -34,7 +34,7 @@ def provider_label(name: str) -> str:
 def default_backend() -> LLMBackend:
     """The backend of a project that names none: Claude, the only one when
     projects had no such field (tests replace this)."""
-    return ClaudeCLI()
+    return ClaudeSDK()
 
 
 def backend_for(name: str | None) -> LLMBackend:

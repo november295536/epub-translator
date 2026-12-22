@@ -1,7 +1,7 @@
 """LLM backend interface: request, response, capabilities and errors.
 
-Shaped around what an HTTP API can do; CLI backends degrade where they
-cannot (see CLIBackend in src/llm/cli.py).
+Shaped around what an HTTP API can do; the backends degrade where they
+cannot (src/llm/copilot_sdk.py, src/llm/claude_sdk.py).
 """
 
 from __future__ import annotations
@@ -77,7 +77,8 @@ class ModelInfo:
     # The reasoning effort levels the model accepts (of KNOWN_LEVELS);
     # empty: it cannot be configured, and no level is passed
     efforts: Tuple[str, ...] = ()
-    # The model takes image input (measured: scripts/verify/pdf_image_check.py)
+    # The model takes image input (measured: scripts/verify/pdf_image_check.py,
+    # claude_sdk_check.py)
     images: bool = False
 
 

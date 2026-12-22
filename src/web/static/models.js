@@ -33,8 +33,9 @@ function modelChoice(providers, current, { images = false, preferred = {}, onPic
 
         pickProvider(name) {
             this.backend = name;
-            const { models, default_model } = this.provider();
-            this.pickModel(models.some(m => m.alias === preferred.model) ? preferred.model : default_model);
+            const { models, default_model, page_model } = this.provider();
+            const other = images ? page_model : default_model;  // page_model: as role_default (src/pdf/settings.py)
+            this.pickModel(models.some(m => m.alias === preferred.model) ? preferred.model : other);
         },
         pickModel(alias) {
             this.model = alias;

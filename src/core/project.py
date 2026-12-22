@@ -49,8 +49,7 @@ def check_rules(value) -> int:
     return value
 
 
-# Upper bound of a book's brief: it goes into every text prompt, which the
-# CLI backends pass as one command-line argument
+# Upper bound of a book's brief: it goes into every text prompt
 MAX_BRIEF_CHARS = 2000
 
 

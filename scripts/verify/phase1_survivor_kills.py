@@ -23,7 +23,8 @@ segment): since Phase 7 the coordinator starts workers again once all
 have ended with a segment still queued (_workers_done), so the queue is
 still completed when those replacement workers start (fewer workers run
 meanwhile, and a replacement that cannot start fails the task, which the
-original continue never needs).
+original continue never needs). 2.6.0 removed the entries of the backend that
+ran `claude -p` with the backend.
 
 Usage:
     python3 scripts/verify/phase1_survivor_kills.py [name ...]
@@ -62,14 +63,6 @@ M = [  # (name, file, old text, mutated text, tests)
  ('core248','src/core/translator.py','"無法移除失敗紀錄 %s: %s"','"XX無法移除失敗紀錄 %s: %sXX"',['tests/test_translator.py::TestRound1Exact::test_log_messages_exact']),
  ('core263','src/glossary/term_extractor.py',"            batches.append('\\n\\n'.join(current_batch))","            batches.append('XX\\n\\nXX'.join(current_batch))",['tests/test_glossary.py::TestExtractionStopKeepsTerms::test_batches_joined_with_blank_line']),
  ('core264','src/glossary/term_extractor.py',"        batches.append('\\n\\n'.join(current_batch))\n    return batches","        batches.append('XX\\n\\nXX'.join(current_batch))\n    return batches",['tests/test_glossary.py::TestExtractionStopKeepsTerms::test_batches_joined_with_blank_line']),
- ('llm92','src/llm/claude_cli.py','SHORT_REPLY_CHARS = 300','SHORT_REPLY_CHARS = 301',['tests/test_llm.py::TestRound1Exact::test_short_reply_boundary']),
- ('llm117','src/llm/claude_cli.py','len(stdout) <= SHORT_REPLY_CHARS','len(stdout) < SHORT_REPLY_CHARS',['tests/test_llm.py::TestRound1Exact::test_short_reply_boundary']),
- ('llm17','src/llm/cli.py','KILL_WAIT_SECONDS = 2','KILL_WAIT_SECONDS = None',['tests/test_llm.py::TestRunProcessExceptionalExit::test_kill_wait_is_bounded_when_a_descendant_keeps_the_pipes']),
- ('llm18','src/llm/cli.py','KEPT_OUTPUT_CHARS = 20000','KEPT_OUTPUT_CHARS = 20001',['tests/test_llm.py::TestTimeoutKeepsOutput::test_output_kept_is_bounded']),
- ('llm19','src/llm/cli.py','KEPT_OUTPUT_CHARS = 20000','KEPT_OUTPUT_CHARS = None',['tests/test_llm.py::TestTimeoutKeepsOutput::test_output_kept_is_bounded']),
- ('llm24','src/llm/cli.py',"            if pipe is not None:","            if pipe is  None:",['tests/test_llm.py::TestRunProcessExceptionalExit::test_kill_wait_is_bounded_when_a_descendant_keeps_the_pipes']),
- ('llm44','src/llm/cli.py',"                    raise CancelledError('cancelled')\n                if time.monotonic() >= deadline","                    raise CancelledError('XXcancelledXX')\n                if time.monotonic() >= deadline",['tests/test_llm.py::TestRound1Exact::test_cancel_message_while_running']),
- ('llm50','src/llm/cli.py',"            if cancel is not None and cancel.is_set():\n                raise CancelledError('cancelled')\n            if time","            if cancel is not None and cancel.is_set():\n                raise CancelledError('XXcancelledXX')\n            if time",['tests/test_llm.py::TestRound1Exact::test_cancel_message_after_finish']),
  ('web155','src/web/blueprints/glossary.py','            stopped = None','            stopped = ""',['tests/test_web.py::TestRound1Exact::test_extraction_status_exact']),
  ('web160','src/web/blueprints/glossary.py',"f'提取中斷：{stopped}（已加入先前批次的 {count} 個術語）'","f'XX提取中斷：{stopped}（已加入先前批次的 {count} 個術語）XX'",['tests/test_web.py::TestRound1Exact::test_extraction_status_exact']),
  ('web162','src/web/blueprints/projects.py',"jsonify({'error': '專案正在翻譯中，請先停止翻譯再刪除","jsonify({'XXerrorXX': '專案正在翻譯中，請先停止翻譯再刪除",['tests/test_web.py::TestRound1Exact::test_delete_refused_message_exact']),
@@ -114,8 +107,6 @@ M = [  # (name, file, old text, mutated text, tests)
  ('web180','src/web/blueprints/review.py',"return jsonify({'error': f'Segment {segment_id} not found'}), 404","return jsonify({'XXerrorXX': f'Segment {segment_id} not found'}), 404",['tests/test_web.py::TestRound1Exact::test_review_responses_exact']),
  ('web31','src/web/tasks.py',"(task.state in ('running', 'paused')\n                                     or","(task.state in ('running', 'XXpausedXX')\n                                     or",['tests/test_web.py::TestRound1Exact::test_task_owns_state_by_state_alone']),
  # Round 1 survivors whose disposition review round 2 corrected (G9, G14)
- ('llm16','src/llm/cli.py','KILL_WAIT_SECONDS = 2','KILL_WAIT_SECONDS = 3',['tests/test_llm.py::TestRound2PartialOutputAfterKill::test_captured_output_kept']),
- ('llm51','src/llm/cli.py','            if time.monotonic() > deadline:','            if time.monotonic() >= deadline:',['tests/test_llm.py::TestRound2DeadlineBoundary::test_finished_exactly_at_deadline']),
  ('r3-core6','src/core/translator.py',"    trace = ''.join(traceback","    trace = 'XXXX'.join(traceback",['tests/test_translator.py::TestRound3UnexpectedFailureLog::test_log_has_type_message_traceback_and_request']),
  ('r3-web23','src/web/blueprints/projects.py',"final_epub_path = os.path.join(project_dir, 'source.epub')","final_epub_path = os.path.join(project_dir, 'XXsource.epubXX')",['tests/test_web.py::TestRound3ReplaceProjectUnderLock::test_replacement_written']),
  ('r3-web26','src/web/blueprints/projects.py',"title=metadata.get('title', '未知書名'),\n                        author","title=metadata.get('XXtitleXX', '未知書名'),\n                        author",['tests/test_web.py::TestRound3ReplaceProjectUnderLock::test_replacement_written']),

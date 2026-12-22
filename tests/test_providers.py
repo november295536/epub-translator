@@ -13,7 +13,7 @@ from src.core.create import create_project
 from src.core.events import RunEvents
 from src.core.project import ProjectManager, SettingError
 from src.core.stats import project_stats
-from src.llm import ModelInfo
+from src.llm import ModelInfo, claude_sdk
 from src.llm.fake import FakeBackend
 from src.pdf import pipeline
 from src.pdf import project as pdf_project
@@ -116,18 +116,12 @@ def test_stats_reads_old_names(tmp_path):
 
 # --- the roles of a PDF page -----------------------------------------------------
 
-class SeeingClaude(FakeBackend):
-    """Claude as it will be once it takes images."""
+class BlindClaude(FakeBackend):
+    """Claude if none of its models took images."""
     name, label, default_model = 'claude', 'Claude', 'sonnet'
 
     def list_models(self):
-        return [ModelInfo('sonnet', 'Sonnet', '', ('low', 'high'), images=True),
-                ModelInfo('blind', 'Blind', '', ('low', 'high'))]
-
-
-@pytest.fixture
-def seeing(monkeypatch):
-    monkeypatch.setitem(llm.BACKENDS, 'claude', SeeingClaude)
+        return [ModelInfo('sonnet', 'Sonnet', '', ('low', 'high'))]
 
 
 def test_conversion_defaults_and_old_settings():
@@ -139,28 +133,32 @@ def test_conversion_defaults_and_old_settings():
     assert pdf_settings.read({**old, 'check_provider': 'copilot-sdk'})['check_provider'] == 'copilot'
 
 
-def test_a_provider_without_images_is_refused():
+def test_a_provider_without_images_is_refused(monkeypatch):
+    monkeypatch.setitem(llm.BACKENDS, 'claude', BlindClaude)
     with pytest.raises(pdf_settings.SettingError, match='rebuild provider: Claude 目前不支援圖片'):
         pdf_settings.merge(None, {'rebuild_provider': 'claude'})
     with pytest.raises(pdf_settings.SettingError, match="check provider: 'nope'"):
         pdf_settings.merge(None, {'check_provider': 'nope'})
 
 
-def test_provider_of_a_role(seeing):
+def test_provider_of_a_role(monkeypatch):
     s = pdf_settings.merge(None, {'check_provider': 'claude'})
-    assert pdf_settings.role_call(s, 'check') == {'provider': 'claude', 'model': 'sonnet', 'effort': 'high'}
+    assert pdf_settings.role_call(s, 'check') == {'provider': 'claude', 'model': 'opus', 'effort': 'high'}
+    assert pdf_settings.role_default('rebuild', 'claude')['rebuild_model'] == 'opus'
     assert pdf_settings.role_call(s, 'rebuild')['provider'] == 'copilot'
     # back: the role's default; the same provider named again changes nothing
     assert pdf_settings.merge(s, {'check_provider': 'copilot'})['check_model'] == 'gpt-6.2-sol'
     low = pdf_settings.merge(s, {'check_effort': 'low'})
     assert pdf_settings.merge(low, {'check_provider': 'claude'}) == low
-    with pytest.raises(pdf_settings.SettingError, match='image input'):
-        pdf_settings.merge(s, {'check_model': 'blind'})
     with pytest.raises(pdf_settings.SettingError, match='not a model of claude'):
         pdf_settings.merge(s, {'check_model': 'gpt-6.2-sol'})
+    monkeypatch.setattr(claude_sdk, 'MODELS', [ModelInfo('opus', 'Opus', '', ('high',), images=True),
+                                               ModelInfo('blind', 'Blind', '', ('high',))])
+    with pytest.raises(pdf_settings.SettingError, match='image input'):
+        pdf_settings.merge(s, {'check_model': 'blind'})
 
 
-def test_the_digest_holds_a_provider_only_when_it_is_not_copilot(seeing):
+def test_the_digest_holds_a_provider_only_when_it_is_not_copilot():
     s = pdf_settings.merge(None, {})
     assert set(pdf_settings.page_settings(s)) == set(pdf_settings.PAGE_KEYS) == {
         'rebuild_model', 'rebuild_effort', 'check_model', 'check_effort', 'dpi', 'diff_list'}
@@ -168,7 +166,7 @@ def test_the_digest_holds_a_provider_only_when_it_is_not_copilot(seeing):
     assert other['check_provider'] == 'claude' and 'rebuild_provider' not in other
 
 
-def test_each_role_calls_its_own_provider(tmp_path, stub_docling, monkeypatch, seeing):  # noqa: F811
+def test_each_role_calls_its_own_provider(tmp_path, stub_docling, monkeypatch):  # noqa: F811
     fakes = {name: FakeBackend(responder=pf.responder()) for name in ('copilot', 'claude')}
     monkeypatch.setattr(pipeline, 'make_backend', fakes.get)
     pipeline.run(pf.make_book(str(tmp_path / 'book.pdf')), str(tmp_path / 'work'),
@@ -196,12 +194,25 @@ def test_a_waiting_choice_of_a_model_no_longer_offered(tmp_path):
     assert pdf_project.next_translation(project) == {'backend': 'copilot', 'model': 'grok-4.6', 'effort': None}
 
 
-def test_pdf_flags(tmp_path):
+def test_pdf_flags(tmp_path, stub_docling, monkeypatch):  # noqa: F811
     book, project = pf.make_book(str(tmp_path / 'book.pdf')), str(tmp_path / 'p')
     pdf_project.create(book, project)
-    for args in (['pdf2epub', book, '--work', str(tmp_path / 'w')], ['pdf', 'convert', '-p', project]):
-        result = CliRunner().invoke(translate.cli, [*args, '--check-provider', 'claude'])
-        assert result.exit_code == 2 and '目前不支援圖片' in result.output
+    fakes = {name: FakeBackend(responder=pf.responder()) for name in ('copilot', 'claude')}
+    monkeypatch.setattr(pipeline, 'make_backend', fakes.get)
+    result = CliRunner().invoke(translate.cli, ['pdf', 'convert', '-p', project, '--check-provider', 'claude'])
+    assert result.exit_code == 0, result.output
+    assert {r.model for r in fakes['claude'].requests} == {'opus'}
+    monkeypatch.setitem(llm.BACKENDS, 'claude', BlindClaude)
+    result = CliRunner().invoke(translate.cli, ['pdf2epub', book, '--work', str(tmp_path / 'w'),
+                                                '--check-provider', 'claude'])
+    assert result.exit_code == 2 and '目前不支援圖片' in result.output
+
+
+def test_page_model_of_a_provider(tmp_path):
+    client = create_app(projects_dir=str(tmp_path)).test_client()
+    providers = client.get('/api/conversion/models').get_json()['providers']
+    assert [(p['name'], p['page_model']) for p in providers] == [('copilot', 'gpt-6.2-sol'), ('claude', 'opus')]
+    assert all(m['images'] for p in providers for m in p['models'])
 
 
 def test_page_names_the_providers(tmp_path):
