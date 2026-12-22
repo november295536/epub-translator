@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 import logging
 import os
-from flask import Blueprint, render_template, request, jsonify, current_app
+from flask import Blueprint, request, jsonify, current_app
 
 from dataclasses import asdict
 
@@ -20,6 +20,7 @@ from src.core.translator import (
 )
 from src.glossary.glossary_manager import GlossaryManager, load_glossary
 from src.pdf import project as pdf_project
+from src.web import views
 from src.web.tasks import TaskManager, setup_project_logging, teardown_project_logging
 
 logger = logging.getLogger(__name__)
@@ -74,16 +75,12 @@ def with_issues(segments: list) -> list:
 
 
 def _render(pm: ProjectManager, project_name: str, **page):
-    return render_template('project/review.html',
-                           project_name=project_name,
-                           title=pm.data.title,
-                           author=pm.data.author,
-                           progress=pm.get_progress(),
-                           chapters=pm.get_chapters(),
-                           issue_count=len(with_issues(pm.data.segments)),
-                           issue_kinds=ISSUE_KINDS,
-                           active_tab='review',
-                           **page)
+    chapters = views.chapters(pm)
+    current = next((c for c in chapters if c['chapter_id'] == page.get('current_chapter')), None)
+    return views.project_page('project/review.html', project_name, pm, 'review',
+                              chapters=chapters, chapter=current,
+                              chapter_titles={c['chapter_id']: c['title'] for c in chapters},
+                              issue_kinds=ISSUE_KINDS, **page)
 
 
 def transaction(project_name: str):

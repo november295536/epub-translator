@@ -7,13 +7,14 @@ import os
 import re
 import shutil
 import uuid
-from flask import Blueprint, render_template, redirect, request, jsonify, current_app
+from flask import Blueprint, redirect, request, jsonify, current_app
 
 from src.core import create as project_create
 from src.core.events import retired
 from src.core.project import ProjectLock, ProjectLockedError, ProjectManager, project_mutex
 from src.epub.extractor import EPUBError, EPUBExtractor
 from src.pdf import project as pdf_project
+from src.web import views
 from src.web.tasks import TaskManager
 
 
@@ -194,72 +195,41 @@ def create_project():
 # --- Project detail pages ---
 
 @projects_bp.route('/project/<project_name>')
-def project_detail(project_name: str):
-    """Redirect to overview tab."""
-    return redirect(f'/project/{project_name}/overview')
-
-
 @projects_bp.route('/project/<project_name>/overview')
-def project_overview(project_name: str):
-    """Show project overview tab."""
-    pm = get_pm(project_name)
-    progress = pm.get_progress()
-    chapters = pm.get_chapters()
-
-    # Calculate word count statistics
-    total_words = sum(s.word_count for s in pm.data.segments)
-    # passthrough code is done but not translated: not counted
-    translated_words = sum(s.word_count for s in pm.data.segments
-                           if s.status in ('translated', 'reviewed') and not s.passthrough)
-
-    return render_template('project/overview.html',
-                           project_name=project_name,
-                           title=pm.data.title,
-                           author=pm.data.author,
-                           progress=progress,
-                           chapters=chapters,
-                           total_words=total_words,
-                           translated_words=translated_words,
-                           active_tab='overview')
+def project_home(project_name: str):
+    """Redirect to the page of the project's current step (/overview: the
+    page this replaces, for old links)."""
+    try:
+        pm = get_pm(project_name)
+    except FileNotFoundError:
+        return '專案不存在', 404
+    with pm.mutex:
+        n = views.counts(pm)
+    current = views.current_step(n, TaskManager().task_active(project_name))
+    return redirect(views.step_url(project_name, current, n))
 
 
 @projects_bp.route('/project/<project_name>/glossary')
 def project_glossary(project_name: str):
-    """Show glossary management tab."""
-    pm = get_pm(project_name)
-    progress = pm.get_progress()
-    return render_template('project/glossary.html',
-                           project_name=project_name,
-                           title=pm.data.title,
-                           author=pm.data.author,
-                           progress=progress,
-                           active_tab='glossary')
+    """Show glossary management page."""
+    return views.project_page('project/glossary.html', project_name, get_pm(project_name),
+                              'glossary')
 
 
 @projects_bp.route('/project/<project_name>/translation')
 def project_translation(project_name: str):
-    """Show translation control tab."""
+    """Show translation control page."""
     pm = get_pm(project_name)
-    progress = pm.get_progress()
-    return render_template('project/translation.html',
-                           project_name=project_name,
-                           title=pm.data.title,
-                           author=pm.data.author,
-                           progress=progress,
-                           active_tab='translation')
+    with pm.mutex:
+        chapters = views.chapters(pm)
+    return views.project_page('project/translation.html', project_name, pm, 'translation',
+                              chapters=chapters)
 
 
 @projects_bp.route('/project/<project_name>/export')
 def project_export(project_name: str):
-    """Show export tab."""
-    pm = get_pm(project_name)
-    progress = pm.get_progress()
-    return render_template('project/export.html',
-                           project_name=project_name,
-                           title=pm.data.title,
-                           author=pm.data.author,
-                           progress=progress,
-                           active_tab='export')
+    """Show export page."""
+    return views.project_page('project/export.html', project_name, get_pm(project_name), 'export')
 
 
 # --- Project detail APIs ---

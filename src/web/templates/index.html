@@ -1,79 +1,99 @@
 {% extends "base.html" %}
+{% from "_cover.html" import book_cover %}
+{% from "project/_steps.html" import step_bars %}
 
-{% block title %}專案列表 - EPUB 智能翻譯系統{% endblock %}
+{% block title %}書架 - 書籍翻譯{% endblock %}
 
 {% block content %}
-<div class="page-header">
-    <h1>專案列表</h1>
-    <a href="/new" class="btn btn-primary">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <line x1="12" y1="5" x2="12" y2="19"></line>
-            <line x1="5" y1="12" x2="19" y2="12"></line>
-        </svg>
-        新增專案
-    </a>
+<div x-data="bookDrop()">
+    <label class="drop" :class="{ 'is-over': over, 'is-busy': busy }"
+           @dragover.prevent="over = true" @dragleave.prevent="over = false"
+           @drop.prevent="over = false; take($event.dataTransfer.files[0])">
+        <span class="drop-text">
+            <strong>把一本英文書拖進來</strong>
+            <span x-text="busy ? '正在上傳…' : '選一個 EPUB 檔案，確認書籍資訊後就可以開始翻譯。'">選一個 EPUB 檔案，確認書籍資訊後就可以開始翻譯。</span>
+        </span>
+        <input type="file" class="sr-only" :accept="BOOK_TYPES.join(',')" :disabled="busy"
+               @change="take($event.target.files[0]); $event.target.value = ''">
+        <span class="btn btn-primary">選擇檔案</span>
+    </label>
+    <p class="notice" role="alert" x-show="error" x-text="error" x-cloak></p>
 </div>
 
-{% if projects %}
-<div class="project-grid" x-data="{ deleteProject(name, title) {
-    if (!confirm('確定要刪除專案「' + title + '」嗎？此操作無法復原。')) return;
-    fetch('/api/projects/' + name, { method: 'DELETE' })
-        .then(r => r.json())
-        .then(() => location.reload())
-        .catch(e => alert('刪除失敗：' + e.message));
-} }">
-    {% for project in projects %}
-    <a href="/project/{{ project.name }}" class="project-card">
-        <div class="project-card-header">
-            <h3>{{ project.title }}</h3>
-            <div class="project-card-actions">
-                <span class="project-status status-{{ project.status }}">
-                    {% if project.status == 'completed' %}已完成
-                    {% elif project.status == 'in_progress' %}進行中
-                    {% else %}待處理{% endif %}
-                </span>
-                <button class="btn-icon btn-icon-danger" title="刪除專案"
-                        @click.stop.prevent="deleteProject('{{ project.name }}', '{{ project.title }}')">
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                        <polyline points="3 6 5 6 21 6"></polyline>
-                        <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-                    </svg>
+<div class="shelf-head">
+    <h1>書架</h1>
+    {% if books %}<span class="muted">{{ books | length }} 本書{% if waiting %}，其中 {{ waiting }} 本在等你{% endif %}</span>{% endif %}
+</div>
+
+{% if books %}
+<div class="shelf">
+    {% for book in books %}
+    <article class="shelf-book" id="book-{{ book.name }}">
+        {{ book_cover(book.cover) }}
+        <div class="shelf-body">
+            <div class="shelf-title">
+                <h2><a href="{{ book.href }}">{{ book.title }}</a></h2>
+                <button type="button" class="btn-icon" data-name="{{ book.name }}" data-title="{{ book.title }}"
+                        onclick="deleteProject(this)" aria-label="刪除「{{ book.title }}」" title="刪除">
+                    <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 6h16M9 6V4h6v2M6 6l1 14h10l1-14M10 10v6M14 10v6"></path></svg>
                 </button>
             </div>
-        </div>
-        <p class="project-author">{{ project.author }}</p>
-        <div class="project-progress">
-            <div class="progress-bar-small">
-                <div class="progress-fill" style="width: {{ project.percent }}%"></div>
+            <div class="shelf-meta">{% if book.author %}{{ book.author }}，{% endif %}{{ book.kind }}</div>
+            {{ step_bars(book.step_groups) }}
+            <div class="shelf-next">
+                <div class="shelf-state">
+                    <b{% if book.tone == 'alert' %} class="needs-you"{% endif %}>{{ book.headline }}</b>
+                    <div class="shelf-detail">{{ book.detail }}</div>
+                </div>
+                <a href="{{ book.href }}" class="btn {{ {'alert': 'btn-alert', 'go': 'btn-primary'}.get(book.tone, 'btn-outline') }}">{{ book.button }}</a>
             </div>
-            <span class="progress-label">{{ project.translated + project.reviewed }}/{{ project.total }} ({{ project.percent }}%)</span>
         </div>
-        <div class="project-stats">
-            <span class="stat">
-                <span class="stat-value">{{ project.translated }}</span>
-                <span class="stat-label">已翻譯</span>
-            </span>
-            <span class="stat">
-                <span class="stat-value">{{ project.reviewed }}</span>
-                <span class="stat-label">已審閱</span>
-            </span>
-            <span class="stat">
-                <span class="stat-value">{{ project.total - project.translated - project.reviewed }}</span>
-                <span class="stat-label">待處理</span>
-            </span>
-        </div>
-    </a>
+    </article>
     {% endfor %}
 </div>
 {% else %}
-<div class="empty-state">
-    <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="#ccc" stroke-width="1.5">
-        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-        <polyline points="14 2 14 8 20 8"></polyline>
-    </svg>
-    <h2>尚無專案</h2>
-    <p>上傳 EPUB 檔案來建立第一個翻譯專案</p>
-    <a href="/new" class="btn btn-primary">新增專案</a>
-</div>
+<p class="empty">書架還是空的。把第一本書拖到上面，就會出現在這裡。</p>
 {% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='upload.js') }}"></script>
+<script>
+// The uploaded book goes on to /new, which asks what to do with it
+function bookDrop() {
+    return {
+        over: false,
+        busy: false,
+        error: '',
+
+        async take(file) {
+            if (!file || this.busy) return;
+            this.busy = true;
+            this.error = '';
+            try {
+                sessionStorage.setItem('uploadedBook', JSON.stringify(await uploadBook(file)));
+                window.location.href = '/new';
+            } catch (e) {
+                this.error = e.message;
+                this.busy = false;
+            }
+        },
+    };
+}
+
+async function deleteProject(button) {
+    const { name, title } = button.dataset;
+    if (!confirm(`確定要刪除「${title}」嗎？譯文、術語表和匯出的檔案都會刪掉，無法復原。`)) return;
+    button.disabled = true;
+    try {
+        const res = await fetch(`/api/projects/${name}`, { method: 'DELETE' });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        location.reload();
+    } catch (e) {
+        alert('刪除失敗：' + e.message);
+        button.disabled = false;
+    }
+}
+</script>
 {% endblock %}

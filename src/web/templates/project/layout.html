@@ -1,43 +1,19 @@
 {% extends "base.html" %}
+{% from "project/_steps.html" import step_rail %}
 
-{% block title %}{{ title }} - EPUB 智能翻譯系統{% endblock %}
+{% block title %}{{ title or project_name }} - 書籍翻譯{% endblock %}
 
 {% block header %}
-<header>
-    <div class="header-content">
-        <a href="/" class="logo">EPUB 智能翻譯系統</a>
-    </div>
-    <div class="project-header">
-        <div class="project-title-row">
-            <h1>{{ title }}</h1>
-            <span class="project-author-label">{{ author }}</span>
+<header class="band">
+    <div class="wrap">
+        <div class="band-row book-row">
+            <a href="/" class="band-link"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 2L4 8l6 6"></path></svg>書架</a>
+            <h1 class="book-title">{{ title or project_name }}</h1>
+            <span class="band-note book-author">{{ author }}</span>
+            <a href="/project/{{ project_name }}/search" class="band-link"{% if current_page == 'search' %} aria-current="page"{% endif %}>搜尋</a>
+            <a href="/project/{{ project_name }}/stats" class="band-link"{% if current_page == 'stats' %} aria-current="page"{% endif %}>統計</a>
         </div>
-        <div class="progress-bar">
-            <div class="progress-fill" style="width: {{ progress.percent }}%"></div>
-            <span class="progress-text">{{ progress.translated + progress.reviewed }}/{{ progress.total }} ({{ progress.percent }}%)</span>
-        </div>
+        {{ step_rail(step_groups, current_page) }}
     </div>
-    <nav class="tabs">
-        <a href="/project/{{ project_name }}/overview"
-           class="tab {% if active_tab == 'overview' %}active{% endif %}">總覽</a>
-        <a href="/project/{{ project_name }}/glossary"
-           class="tab {% if active_tab == 'glossary' %}active{% endif %}">術語表</a>
-        <a href="/project/{{ project_name }}/translation"
-           class="tab {% if active_tab == 'translation' %}active{% endif %}">翻譯</a>
-        <a href="/project/{{ project_name }}/review"
-           class="tab {% if active_tab == 'review' %}active{% endif %}">審閱</a>
-        <a href="/project/{{ project_name }}/search"
-           class="tab {% if active_tab == 'search' %}active{% endif %}">搜尋重翻</a>
-        <a href="/project/{{ project_name }}/export"
-           class="tab {% if active_tab == 'export' %}active{% endif %}">匯出</a>
-        <a href="/project/{{ project_name }}/stats"
-           class="tab {% if active_tab == 'stats' %}active{% endif %}">統計</a>
-    </nav>
 </header>
-{% endblock %}
-
-{% block body %}
-<main class="main-content">
-    {% block tab_content %}{% endblock %}
-</main>
 {% endblock %}

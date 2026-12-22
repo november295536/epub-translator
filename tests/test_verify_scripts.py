@@ -2735,7 +2735,7 @@ class TestReviewSurvivors:
         review._glossary('/p')
         assert paths == [os.path.join('/p', 'glossary.json')]
 
-    def test_review_tab_active(self, tmp_path):
+    def test_review_step_current(self, tmp_path):
         from src.core.project import ProjectManager
         from src.core.segmenter import Segment
         from src.web.server import create_app
@@ -2746,7 +2746,8 @@ class TestReviewSurvivors:
         for url in ('/project/demo/review', '/project/demo/review/chapter/c',
                     '/project/demo/review?issues=1'):
             html = client.get(url).get_data(as_text=True)
-            assert 'class="tab active">審閱</a>' in ' '.join(html.split())
+            assert html.count('aria-current="step"') == 1
+            assert 'data-step="review" href="/project/demo/review" aria-current="step"' in html
 
 
 # --- Phase 5 review round 1 -------------------------------------------------------

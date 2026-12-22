@@ -807,8 +807,8 @@ class TestRunWaitsForSettings:
         html = client.get(f'/project/{PROJECT}/translation').get_data(as_text=True)
         assert '@click="startTranslation()" :disabled="starting"' in html
         assert '@click="startTranslation(true)" :disabled="starting"' in html
-        assert """<button class="btn btn-success" @click="pauseTranslation('resume')">""" in html
-        assert """<button class="btn btn-secondary" @click="pauseTranslation('pause')">""" in html
+        assert """<button class="btn btn-primary" @click="pauseTranslation('resume')">""" in html
+        assert """<button class="btn btn-outline" @click="pauseTranslation('pause')">""" in html
 
     # The page's controller in Node, fetch stubbed: every PUT waits until the
     # test answers it with the next reply of the scenario

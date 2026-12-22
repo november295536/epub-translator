@@ -1,46 +1,63 @@
 {% extends "project/layout.html" %}
+{% set base = '/project/' ~ project_name ~ '/review' %}
+{% set status_labels = {'pending': '還沒翻譯', 'translated': '已翻譯', 'reviewed': '已通過', 'failed': '翻譯失敗'} %}
 
-{% block tab_content %}
-<div class="review-layout">
-    <nav class="review-sidebar">
-        <a href="/project/{{ project_name }}/review?issues=1"
-           class="issues-link{% if issues_only and not current_chapter %} active{% endif %}">
-            有問題的段落
-            <span class="badge" id="issue-count">{{ issue_count }}</span>
+{% block content %}
+<div class="review">
+    <nav class="chapter-nav" aria-label="章節">
+        <a href="{{ base }}?issues=1" class="chapter-link"{% if issues_only and not current_chapter %} aria-current="page"{% endif %}>
+            <span>所有有問題的段落</span>
+            <span class="link-count" id="issue-count">{{ counts.issues }}</span>
         </a>
         <h3>章節</h3>
         <ul>
         {% for ch in chapters %}
-            <li>
-                <a href="/project/{{ project_name }}/review/chapter/{{ ch.chapter_id }}"
-                   class="{% if current_chapter == ch.chapter_id %}active{% endif %}">
-                    {{ ch.chapter_id }}
-                    <span class="badge">{{ ch.translated + ch.reviewed }}/{{ ch.total }}</span>
-                </a>
-            </li>
+            <li><a href="{{ base }}/chapter/{{ ch.chapter_id }}" class="chapter-link"{% if current_chapter == ch.chapter_id %} aria-current="page"{% endif %}>
+                <span>{{ ch.title }}</span>
+                <span class="link-count" data-chapter="{{ ch.chapter_id }}" data-count="{{ ch.issues }}"{% if not ch.issues %} hidden{% endif %}>{{ ch.issues }} 段</span>
+            </a></li>
         {% endfor %}
         </ul>
     </nav>
 
-    <div class="review-content">
-    {% if current_chapter %}
-        <div class="issue-filter">
-        {% if issues_only %}
-            只顯示有問題的段落 · <a href="/project/{{ project_name }}/review/chapter/{{ current_chapter }}">顯示全部</a>
-        {% else %}
-            <a href="/project/{{ project_name }}/review/chapter/{{ current_chapter }}?issues=1">只顯示有問題的段落</a>
-        {% endif %}
+    <div class="review-main">
+    {% if chapter %}
+        <div class="page-head">
+            <div>
+                <h2>{{ chapter.title }}</h2>
+                <p class="muted">{% if chapter.issues %}這一章有 {{ chapter.issues }} 段需要看，其餘 {{ chapter.total - chapter.issues }} 段沒有問題{% else %}這一章的 {{ chapter.total }} 段沒有發現問題{% endif %}</p>
+            </div>
+            {% if issues_only %}
+            <a class="check-link is-on" href="{{ base }}/chapter/{{ current_chapter }}">只看有問題的段落<span class="sr-only">（已開啟，按一下顯示全部）</span></a>
+            {% else %}
+            <a class="check-link" href="{{ base }}/chapter/{{ current_chapter }}?issues=1">只看有問題的段落</a>
+            {% endif %}
         </div>
+    {% elif issues_only %}
+        <div class="page-head">
+            <div>
+                <h2>有問題的段落</h2>
+                <p class="muted">整本書裡檢查出問題或翻譯失敗的段落</p>
+            </div>
+        </div>
+    {% else %}
+        <div class="page-head">
+            <div>
+                <h2>審閱譯文</h2>
+                <p class="muted">{{ counts.total }} 段裡有 {{ counts.reviewed }} 段已通過，{{ counts.issues }} 段有問題</p>
+            </div>
+        </div>
+        <p>{% if counts.issues %}先看有問題的段落，或從章節清單選一章開始審閱。{% else %}請從章節清單選一章開始審閱。{% endif %}</p>
+        {% if counts.issues %}<p><a class="btn btn-primary" href="{{ base }}?issues=1">看有問題的 {{ counts.issues }} 段</a></p>{% endif %}
     {% endif %}
-    {% if segments %}
-        {% for seg in segments %}
-        <div class="segment" id="seg-{{ seg.segment_id }}" data-id="{{ seg.segment_id }}">
-            <div class="segment-header">
+
+    {% for seg in segments or [] %}
+        <article class="segment" id="seg-{{ seg.segment_id }}" data-id="{{ seg.segment_id }}" data-chapter="{{ seg.chapter_id }}">
+            <div class="segment-meta">
+                {% if issues_only and not current_chapter %}<a class="segment-chapter" href="{{ base }}/chapter/{{ seg.chapter_id }}#seg-{{ seg.segment_id }}">{{ chapter_titles[seg.chapter_id] }}</a>{% endif %}
                 <span class="segment-id">{{ seg.segment_id }}</span>
-                {% if seg.segment_type == 'code' %}<span class="segment-type">code</span>{% endif %}
-                {% if issues_only and not current_chapter %}<a class="segment-chapter" href="/project/{{ project_name }}/review/chapter/{{ seg.chapter_id }}#seg-{{ seg.segment_id }}">{{ seg.chapter_id }}</a>{% endif %}
-                {% if seg.passthrough %}<span class="segment-status status-passthrough" title="沒有註解的程式碼：不送模型翻譯，匯出時原樣保留">passthrough</span>{% else %}<span class="segment-status status-{{ seg.status }}"{% if seg.issues %} title="{{ seg.issues | map(attribute='detail') | join('; ') }}"{% endif %}>{{ seg.status }}</span>{% endif %}
-                <span class="issue-badge"{% if not seg.issues %} hidden{% endif %}>{{ seg.issues | length }} 個問題</span>
+                {% if seg.segment_type == 'code' %}<span>程式碼</span>{% endif %}
+                {% if seg.passthrough %}<span class="segment-status status-passthrough">原樣保留</span>{% else %}<span class="segment-status status-{{ seg.status }}">{{ status_labels[seg.status] }}</span>{% endif %}
             </div>
             <ul class="segment-issues"{% if not seg.issues %} hidden{% endif %}>
             {% for issue in seg.issues %}
@@ -50,194 +67,49 @@
             <p class="glossary-notice" hidden>術語表無法讀取，這次未檢查術語。</p>
             <div class="segment-body">
                 <div class="original" x-data="{ view: 'text' }">
-                    <div class="original-header">
-                        <h4>原文</h4>
-                        <div class="view-toggle">
-                            <button class="toggle-btn" :class="{ active: view === 'text' }" @click="view = 'text'">純文字</button>
-                            <button class="toggle-btn" :class="{ active: view === 'preview' }" @click="view = 'preview'">預覽</button>
-                            <button class="toggle-btn" :class="{ active: view === 'html' }" @click="view = 'html'">HTML</button>
-                        </div>
+                    <div class="views" role="group" aria-label="原文的顯示方式">
+                        <button type="button" :aria-pressed="view === 'text'" @click="view = 'text'">原文</button>
+                        <button type="button" :aria-pressed="view === 'preview'" @click="view = 'preview'">預覽</button>
+                        <button type="button" :aria-pressed="view === 'html'" @click="view = 'html'">HTML</button>
                     </div>
-                    <div class="text-content" x-show="view === 'text'">{{ seg.text }}</div>
-                    <div class="html-preview" x-show="view === 'preview'">{{ seg.html|safe }}</div>
-                    <pre class="html-source" x-show="view === 'html'"><code>{{ seg.html }}</code></pre>
+                    <div class="book-text original-text{% if seg.segment_type == 'code' %} is-code{% endif %}" lang="en" x-show="view === 'text'">{{ seg.text }}</div>
+                    <div class="book-text html-preview" lang="en" x-show="view === 'preview'" x-cloak>{{ seg.html|safe }}</div>
+                    <pre class="html-source" x-show="view === 'html'" x-cloak><code>{{ seg.html }}</code></pre>
                 </div>
                 {% if seg.passthrough %}
-                <div class="translation passthrough-note">
-                    <div class="original-header"><h4>譯文</h4></div>
-                    <p>沒有註解的程式碼，不需翻譯：不送模型，匯出時在每種格式都原樣保留（雙語版只出現一次）。</p>
-                </div>
+                <p class="passthrough-note muted">沒有註解的程式碼，不需翻譯：不送模型，匯出時在每種格式都原樣保留（雙語版只出現一次）。</p>
                 {% else %}
-                <div class="translation" x-data="{ tView: 'edit', previewHtml: '' }">
-                    <div class="original-header">
-                        <h4>譯文</h4>
-                        <div class="view-toggle">
-                            <button class="toggle-btn" :class="{ active: tView === 'edit' }" @click="tView = 'edit'">編輯</button>
-                            <button class="toggle-btn" :class="{ active: tView === 'preview' }" @click="previewHtml = $refs.textarea.value; tView = 'preview'">預覽</button>
-                        </div>
+                <div class="translation" x-data="{ view: 'edit', html: '' }">
+                    <div class="views" role="group" aria-label="譯文的顯示方式">
+                        <button type="button" :aria-pressed="view === 'edit'" @click="view = 'edit'">譯文</button>
+                        <button type="button" :aria-pressed="view === 'preview'" @click="html = $refs.text.value; view = 'preview'">預覽</button>
                     </div>
-                    <textarea class="translation-input"
-                              x-show="tView === 'edit'"
-                              x-ref="textarea"
-                              data-id="{{ seg.segment_id }}">{{ seg.translated_text }}</textarea>
-                    <div class="html-preview" x-show="tView === 'preview'" x-html="previewHtml"></div>
-                    <div class="actions">
-                        <button class="btn-retranslate" onclick="retranslateSegment('{{ seg.segment_id }}')" title="重新翻譯此段落">重新翻譯</button>
-                        <button class="btn-save" onclick="saveSegment('{{ seg.segment_id }}')">儲存</button>
-                        <button class="btn-approve" onclick="approveSegment('{{ seg.segment_id }}')">通過審閱</button>
+                    {# the newline after the tag is dropped by the parser: one the text starts with is kept #}
+                    <textarea class="translation-input" rows="3" autocomplete="off" x-show="view === 'edit'" x-ref="text"
+                              data-id="{{ seg.segment_id }}" aria-label="{{ seg.segment_id }} 的譯文">
+{{ seg.translated_text }}</textarea>
+                    <div class="book-text html-preview" x-show="view === 'preview'" x-html="html" x-cloak></div>
+                    <div class="segment-actions">
+                        <p class="save-state" role="status"></p>
+                        <button type="button" class="btn btn-quiet btn-retranslate" onclick="retranslateSegment('{{ seg.segment_id }}')">重新翻譯</button>
+                        <button type="button" class="btn {{ 'btn-outline' if seg.status == 'reviewed' else 'btn-primary' }} btn-approve" onclick="approveSegment('{{ seg.segment_id }}')">{{ '已通過' if seg.status == 'reviewed' else '通過' }}</button>
                     </div>
                 </div>
                 {% endif %}
             </div>
-        </div>
-        {% endfor %}
+        </article>
     {% else %}
-        <div class="empty-state">
-        {% if issues_only %}
-            <p>沒有有問題的段落。</p>
-        {% else %}
-            <p>請從左側選擇一個章節開始審閱。</p>
-        {% endif %}
-        </div>
-    {% endif %}
+        {% if issues_only %}<p class="empty">沒有有問題的段落。</p>{% endif %}
+    {% endfor %}
     </div>
 </div>
 {% endblock %}
 
 {% block scripts %}
 <script>
-const projectName = '{{ project_name }}';
+const projectName = {{ project_name|tojson }};
 const issueKinds = {{ issue_kinds|tojson }};
-
-// Show what the server returned for a segment (save, approve, re-translate,
-// refused save, failed re-translation): the number of segments with stored
-// issues, whether the glossary could be read, and the segment's issues in its
-// badge, its list and the status tooltip
-function showIssues(segId, data) {
-    if (!data) return;
-    if (typeof data.issue_count === 'number') {
-        document.getElementById('issue-count').textContent = data.issue_count;
-    }
-    const el = document.getElementById(`seg-${segId}`);
-    el.querySelector('.glossary-notice').hidden = !data.glossary_unavailable;
-    const issues = data.issues;
-    if (!Array.isArray(issues)) return;
-    const badge = el.querySelector('.issue-badge');
-    const list = el.querySelector('.segment-issues');
-    const status = el.querySelector('.segment-status');
-    badge.textContent = `${issues.length} 個問題`;
-    badge.hidden = list.hidden = issues.length === 0;
-    list.replaceChildren(...issues.map(issue => {
-        const li = document.createElement('li');
-        li.className = `issue-${issue.kind}`;
-        const kind = document.createElement('span');
-        kind.className = 'issue-kind';
-        kind.textContent = issueKinds[issue.kind] || issue.kind;
-        li.append(kind, issue.detail);
-        return li;
-    }));
-    if (issues.length) {
-        status.title = issues.map(issue => issue.detail).join('; ');
-    } else {
-        status.removeAttribute('title');
-    }
-}
-
-// A save the server refused (e.g. 409: the project is locked): say so, and
-// keep the edit visibly unsaved
-function showSaveError(segId, r, data) {
-    showIssues(segId, data);
-    const status = document.getElementById(`seg-${segId}`).querySelector('.segment-status');
-    status.textContent = '未儲存';
-    status.className = 'segment-status status-failed';
-    status.title = (data && data.error) || `HTTP ${r ? r.status : '?'}`;
-    alert('未儲存：' + status.title);
-}
-
-function saveSegment(segId) {
-    const textarea = document.querySelector(`textarea[data-id="${segId}"]`);
-    fetch(`/api/projects/${projectName}/segments/${segId}`, {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({text: textarea.value})
-    })
-    .then(r => r.json().catch(() => ({})).then(data => {
-        if (r.ok && data.status === 'ok') {
-            const el = document.getElementById(`seg-${segId}`);
-            el.querySelector('.segment-status').textContent = 'saved';
-            el.querySelector('.segment-status').className = 'segment-status status-translated';
-            showIssues(segId, data);
-        } else {
-            showSaveError(segId, r, data);
-        }
-    }))
-    .catch(err => showSaveError(segId, null, {error: err.message}));
-}
-
-function approveSegment(segId) {
-    const textarea = document.querySelector(`textarea[data-id="${segId}"]`);
-    fetch(`/api/projects/${projectName}/segments/${segId}/approve`, {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({text: textarea.value})
-    })
-    .then(r => r.json().catch(() => ({})).then(data => {
-        if (r.ok && data.status === 'ok') {
-            const el = document.getElementById(`seg-${segId}`);
-            el.querySelector('.segment-status').textContent = 'reviewed';
-            el.querySelector('.segment-status').className = 'segment-status status-reviewed';
-            showIssues(segId, data);
-        } else {
-            showSaveError(segId, r, data);
-        }
-    }))
-    .catch(err => showSaveError(segId, null, {error: err.message}));
-}
-
-function retranslateSegment(segId) {
-    const el = document.getElementById(`seg-${segId}`);
-    const btn = el.querySelector('.btn-retranslate');
-    const textarea = el.querySelector(`textarea[data-id="${segId}"]`);
-
-    // Disable button and show loading state
-    btn.disabled = true;
-    btn.textContent = '翻譯中...';
-
-    fetch(`/api/projects/${projectName}/segments/${segId}/retranslate`, {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'}
-    })
-    .then(r => r.json().then(data => ({ok: r.ok, data})))
-    .then(({ok, data}) => {
-        if (ok && data.status === 'ok') {
-            textarea.value = data.translated_text;
-            el.querySelector('.segment-status').textContent = 'translated';
-            el.querySelector('.segment-status').className = 'segment-status status-translated';
-            showIssues(segId, data);
-        } else {
-            showIssues(segId, data);  // a failure keeps the text; its issues are stored
-            const errMsg = data.error
-                || (data.auth_error ? {{ auth_hint|tojson }} : '翻譯失敗');
-            alert(errMsg);
-        }
-    })
-    .catch(err => {
-        alert('翻譯請求失敗: ' + err.message);
-    })
-    .finally(() => {
-        btn.disabled = false;
-        btn.textContent = '重新翻譯';
-    });
-}
-
-// Auto-save on textarea change (debounced)
-let saveTimers = {};
-document.querySelectorAll('.translation-input').forEach(ta => {
-    ta.addEventListener('input', function() {
-        const id = this.dataset.id;
-        clearTimeout(saveTimers[id]);
-        saveTimers[id] = setTimeout(() => saveSegment(id), 2000);
-    });
-});
+const authHint = {{ auth_hint|tojson }};
 </script>
+<script src="{{ url_for('static', filename='review.js') }}"></script>
 {% endblock %}

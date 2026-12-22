@@ -7,6 +7,7 @@ from flask import Blueprint, render_template, jsonify, current_app
 
 from src.core.project import ProjectManager
 from src.web.tasks import TaskManager
+from src.web.views import shelf
 
 
 home_bp = Blueprint('home', __name__)
@@ -65,9 +66,10 @@ def _get_status(progress: dict) -> str:
 
 @home_bp.route('/')
 def index():
-    """Show the home page with project listing."""
-    projects = get_all_projects()
-    return render_template('index.html', projects=projects)
+    """The shelf: every project with its next action."""
+    books = shelf(current_app.config['PROJECTS_DIR'])
+    return render_template('index.html', books=books,
+                           waiting=sum(1 for b in books if b['tone'] == 'alert'))
 
 
 @home_bp.route('/api/projects')
@@ -79,5 +81,5 @@ def api_projects():
 
 @home_bp.route('/new')
 def new_project():
-    """Show the new project upload page."""
+    """Show the page that makes a project of an uploaded book."""
     return render_template('new_project.html')

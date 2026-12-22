@@ -1,110 +1,59 @@
 {% extends "project/layout.html" %}
 
-{% block tab_content %}
+{% block content %}
 <div x-data="exportController()">
-    <!-- Format Selection -->
-    <div class="card" style="margin-bottom: 1.5rem;">
-        <div class="card-header">
-            <h3 style="margin: 0; font-size: 1rem;">產生 EPUB</h3>
-        </div>
-        <div class="card-body">
-            <div class="export-formats">
-                <label class="export-format-option" :class="{ active: selectedFormat === 'chinese-only' }">
-                    <input type="radio" name="format" value="chinese-only" x-model="selectedFormat">
-                    <div class="format-info">
-                        <div class="format-name">純中文</div>
-                        <div class="format-desc">只包含翻譯後的中文內容</div>
-                    </div>
-                </label>
-                <label class="export-format-option" :class="{ active: selectedFormat === 'bilingual-horizontal' }">
-                    <input type="radio" name="format" value="bilingual-horizontal" x-model="selectedFormat">
-                    <div class="format-info">
-                        <div class="format-name">左右對照</div>
-                        <div class="format-desc">原文與翻譯並排顯示</div>
-                    </div>
-                </label>
-                <label class="export-format-option" :class="{ active: selectedFormat === 'bilingual-vertical' }">
-                    <input type="radio" name="format" value="bilingual-vertical" x-model="selectedFormat">
-                    <div class="format-info">
-                        <div class="format-name">上下對照</div>
-                        <div class="format-desc">原文在上、翻譯在下</div>
-                    </div>
-                </label>
-            </div>
-
-            <div style="margin-top: 1.5rem; display: flex; align-items: center; gap: 1rem;">
-                <button class="btn btn-primary" @click="startExport()" :disabled="exporting">
-                    <template x-if="exporting">
-                        <span class="spinner"></span>
-                    </template>
-                    產生 EPUB
-                </button>
-                <span x-show="exportState === 'running'" class="text-muted">正在產生中...</span>
-                <span x-show="exportState === 'completed'" style="color: #27ae60; font-weight: 500;">產生完成</span>
-            </div>
-
-            <!-- Export report -->
-            <div x-show="exportSummary" class="export-summary" style="margin-top: 1rem;">
-                <template x-if="exportSummary">
-                    <div>
-                        <template x-for="(line, i) in exportSummary.lines" :key="i">
-                            <div :class="i ? 'text-muted' : ''" style="white-space: pre-wrap;" x-text="line"></div>
-                        </template>
-                    </div>
-                </template>
-            </div>
-
-            <!-- Error -->
-            <div x-show="exportError" class="alert alert-error" style="margin-top: 1rem; margin-bottom: 0;">
-                <span x-text="exportError"></span>
-            </div>
+    <div class="page-head">
+        <div>
+            <h2>匯出 EPUB</h2>
+            <p class="muted">{% if counts.done < counts.total %}{{ counts.total }} 段裡翻好了 {{ counts.done }} 段；還沒翻譯的段落會保留英文。{% else %}{{ counts.total }} 段都已翻譯，{{ counts.reviewed }} 段通過審閱。{% endif %}</p>
         </div>
     </div>
 
-    <!-- Existing Files -->
-    <div class="card">
-        <div class="card-header" style="display: flex; justify-content: space-between; align-items: center;">
-            <h3 style="margin: 0; font-size: 1rem;">已產生的檔案</h3>
-            <button class="btn btn-small btn-secondary" @click="refreshFiles()" style="padding: 0.25rem 0.75rem; font-size: 0.8rem;">
-                重新整理
-            </button>
-        </div>
-        <div class="card-body" style="padding: 0;">
-            <div x-show="files.length === 0" class="empty-state" style="padding: 2rem;">
-                <p>尚未產生任何 EPUB 檔案</p>
-            </div>
-            <div x-show="files.length > 0">
-                <table class="export-file-table">
-                    <thead>
-                        <tr>
-                            <th>檔案名稱</th>
-                            <th>大小</th>
-                            <th>產生時間</th>
-                            <th>操作</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        <template x-for="file in files" :key="file.filename">
-                            <tr>
-                                <td x-text="file.filename"></td>
-                                <td x-text="formatSize(file.size)"></td>
-                                <td x-text="formatDate(file.modified)"></td>
-                                <td>
-                                    <a :href="'/api/projects/{{ project_name }}/download/' + file.filename"
-                                       class="btn btn-small btn-primary"
-                                       style="padding: 0.25rem 0.75rem; font-size: 0.8rem; text-decoration: none;">
-                                        下載
-                                    </a>
-                                </td>
-                            </tr>
-                        </template>
-                    </tbody>
-                </table>
-            </div>
-        </div>
+    <fieldset class="choices">
+        <legend>版面</legend>
+        {% for value, name, text in [('chinese-only', '純中文', '只有翻譯後的中文'),
+                                     ('bilingual-horizontal', '左右對照', '原文與譯文並排'),
+                                     ('bilingual-vertical', '上下對照', '原文在上，譯文在下')] %}
+        <label class="choice">
+            <input type="radio" name="format" value="{{ value }}" x-model="selectedFormat">
+            <span><b>{{ name }}</b><span class="muted">{{ text }}</span></span>
+        </label>
+        {% endfor %}
+    </fieldset>
+
+    <div class="button-row">
+        <button class="btn btn-primary" @click="startExport()" :disabled="exporting"
+                x-text="exporting ? '正在產生…' : '產生 EPUB'">產生 EPUB</button>
+        <span role="status" x-show="exportState === 'completed'" x-cloak>產生完成，可以在下面下載。</span>
     </div>
+
+    <template x-if="exportSummary">
+        <div class="report">
+            <template x-for="(line, i) in exportSummary.lines" :key="i">
+                <div :class="i ? 'muted' : ''" x-text="line"></div>
+            </template>
+        </div>
+    </template>
+    <p class="notice" role="alert" x-show="exportError" x-cloak><b>沒有匯出</b><span x-text="exportError"></span></p>
+
+    <div class="section-head">
+        <h3>已產生的檔案</h3>
+        <button class="btn btn-quiet" @click="refreshFiles()">重新整理</button>
+    </div>
+    <p class="empty" x-show="files.length === 0">還沒有產生過 EPUB。</p>
+    <ul class="files" x-show="files.length > 0" x-cloak>
+        <template x-for="file in files" :key="file.filename">
+            <li>
+                <span class="file-name" x-text="file.filename"></span>
+                <span class="muted" x-text="formatSize(file.size) + '，' + formatDate(file.modified)"></span>
+                <a class="btn btn-outline" :href="'/api/projects/{{ project_name }}/download/' + encodeURIComponent(file.filename)">下載</a>
+            </li>
+        </template>
+    </ul>
 </div>
+{% endblock %}
 
+{% block scripts %}
 <script>
 function exportController() {
     return {

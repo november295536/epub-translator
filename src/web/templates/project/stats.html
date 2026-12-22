@@ -1,42 +1,33 @@
 {% extends "project/layout.html" %}
 
-{% block tab_content %}
+{% block content %}
 <div x-data="statsController()">
-    <div class="card" style="margin-bottom: 1.5rem;">
-        <div class="card-header" style="display: flex; justify-content: space-between; align-items: center;">
-            <h3 style="margin: 0; font-size: 1rem;">翻譯統計</h3>
-            <button class="btn btn-small btn-secondary" @click="load()" :disabled="loading"
-                    style="padding: 0.25rem 0.75rem; font-size: 0.8rem;">重新整理</button>
-        </div>
-        <div class="card-body">
-            <div x-show="error" class="alert alert-error" style="margin-bottom: 0;"><span x-text="error"></span></div>
+    <div class="page-head">
+        <div>
+            <h2>翻譯統計</h2>
             <template x-if="stats && !error">
-                <div>
-                    <p class="text-muted" style="margin: 0;">
-                        資料來源：專案的事件紀錄（log/events.jsonl），只含代碼、次數與耗時，不含書籍文字。
-                        <span x-text="'共 ' + stats.records + ' 筆紀錄'"></span><span x-show="stats.skipped_lines > 0"
-                              x-text="'，略過 ' + stats.skipped_lines + ' 行無法解析的紀錄'"></span>。
-                    </p>
-                </div>
+                <p class="muted">資料來源：專案的事件紀錄（log/events.jsonl），只含代碼、次數與耗時，不含書籍文字。<span
+                      x-text="'共 ' + stats.records + ' 筆紀錄'"></span><span x-show="stats.skipped_lines > 0"
+                      x-text="'，略過 ' + stats.skipped_lines + ' 行無法解析的紀錄'"></span>。</p>
             </template>
         </div>
+        <button class="btn btn-outline" @click="load()" :disabled="loading">重新整理</button>
     </div>
+    <p class="notice" role="alert" x-show="error" x-text="error" x-cloak></p>
 
     <template x-if="stats && !error && stats.records === 0">
-        <div class="card">
-            <div class="card-body empty-state" style="padding: 2rem;">
-                <p x-show="!stats.exists">此專案還沒有事件紀錄：開始翻譯或提取術語後才會產生。</p>
-                <p x-show="stats.exists">事件紀錄中沒有可統計的紀錄。</p>
-            </div>
+        <div class="empty">
+            <p x-show="!stats.exists">此專案還沒有事件紀錄：開始翻譯或提取術語後才會產生。</p>
+            <p x-show="stats.exists">事件紀錄中沒有可統計的紀錄。</p>
         </div>
     </template>
 
     <template x-if="stats && !error && stats.records > 0">
         <div>
-            <div class="card" style="margin-bottom: 1.5rem;">
-                <div class="card-header"><h3 style="margin: 0; font-size: 1rem;">依後端／模型／推理強度</h3></div>
-                <div class="card-body" style="padding: 0; overflow-x: auto;">
-                    <table class="export-file-table stats-table">
+            <section>
+                <h3>依後端／模型／推理強度</h3>
+                <div class="table-wrap" tabindex="0" role="region" aria-label="依後端／模型／推理強度">
+                    <table class="stats-table">
                         <thead>
                             <tr>
                                 <th>用途</th><th>後端</th><th>模型</th><th>推理強度</th><th>模型呼叫</th>
@@ -68,37 +59,37 @@
                             </template>
                         </tbody>
                     </table>
-                    <p class="text-muted" style="margin: 0.75rem 1rem; font-size: 0.85rem;">
-                        段落依其最後一次模型呼叫歸類；耗時中位數與 p90 只算有回覆的呼叫（accepted、rejected、truncated），不含暫停時取消的、很快失敗的與逾時的呼叫；「需多次呼叫」是翻譯成功但用了一次以上的呼叫（退回後重試、逾時後重試、分割），「其中分割」是其中經過分割的段落。claude-cli 不回報 tokens。
-                        各呼叫結果（滑鼠移到「模型呼叫」上可看）：
-                    </p>
-                    <ul class="text-muted" style="margin: 0 1rem 0.75rem; font-size: 0.85rem;">
-                        <template x-for="g in stats.models" :key="'o' + g.work + '/' + g.backend + '/' + g.model + '/' + g.effort">
-                            <li x-text="(g.work === 'extraction' ? '術語提取：' : '翻譯：') + g.backend + ' / ' + g.model + (g.effort ? ' / ' + g.effort : '') + '：' + outcomes(g.outcomes)"></li>
-                        </template>
-                    </ul>
                 </div>
-            </div>
+                <p class="muted">
+                    段落依其最後一次模型呼叫歸類；耗時中位數與 p90 只算有回覆的呼叫（accepted、rejected、truncated），不含暫停時取消的、很快失敗的與逾時的呼叫；「需多次呼叫」是翻譯成功但用了一次以上的呼叫（退回後重試、逾時後重試、分割），「其中分割」是其中經過分割的段落。claude-cli 不回報 tokens。
+                    各呼叫結果（滑鼠移到「模型呼叫」上可看）：
+                </p>
+                <ul class="muted">
+                    <template x-for="g in stats.models" :key="'o' + g.work + '/' + g.backend + '/' + g.model + '/' + g.effort">
+                        <li x-text="(g.work === 'extraction' ? '術語提取：' : '翻譯：') + g.backend + ' / ' + g.model + (g.effort ? ' / ' + g.effort : '') + '：' + outcomes(g.outcomes)"></li>
+                    </template>
+                </ul>
+            </section>
 
-            <div class="card" style="margin-bottom: 1.5rem;">
-                <div class="card-header"><h3 style="margin: 0; font-size: 1rem;">問題代碼（依次數）</h3></div>
-                <div class="card-body" style="padding: 0;">
-                    <table class="export-file-table stats-table">
+            <section>
+                <h3>問題代碼（依次數）</h3>
+                <div class="table-wrap" tabindex="0" role="region" aria-label="問題代碼（依次數）">
+                    <table class="stats-table">
                         <thead><tr><th>類別</th><th>代碼</th><th>次數</th></tr></thead>
                         <tbody>
                             <template x-for="row in issueRows()" :key="row.group + row.code">
                                 <tr><td x-text="row.group"></td><td x-text="row.code"></td><td x-text="row.n"></td></tr>
                             </template>
-                            <tr x-show="issueRows().length === 0"><td colspan="3" class="text-muted">沒有問題代碼</td></tr>
+                            <tr x-show="issueRows().length === 0"><td colspan="3" class="muted">沒有問題代碼</td></tr>
                         </tbody>
                     </table>
                 </div>
-            </div>
+            </section>
 
-            <div class="card">
-                <div class="card-header"><h3 style="margin: 0; font-size: 1rem;">執行紀錄</h3></div>
-                <div class="card-body" style="padding: 0; overflow-x: auto;">
-                    <table class="export-file-table stats-table">
+            <section>
+                <h3>執行紀錄</h3>
+                <div class="table-wrap" tabindex="0" role="region" aria-label="執行紀錄">
+                    <table class="stats-table">
                         <thead>
                             <tr>
                                 <th>開始</th><th>結束</th><th>耗時</th><th>來源</th><th>狀態</th>
@@ -124,11 +115,13 @@
                         </tbody>
                     </table>
                 </div>
-            </div>
+            </section>
         </div>
     </template>
 </div>
+{% endblock %}
 
+{% block scripts %}
 <script>
 function statsController() {
     return {

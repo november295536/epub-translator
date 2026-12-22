@@ -5,10 +5,11 @@ from __future__ import annotations
 
 import os
 
-from flask import Blueprint, current_app, jsonify, render_template, request
+from flask import Blueprint, current_app, jsonify, request
 
 from src.core.project import ProjectManager
 from src.core.stats import parse_since, project_stats
+from src.web import views
 from src.web.tasks import TaskManager
 
 stats_bp = Blueprint('stats', __name__)
@@ -40,12 +41,8 @@ def api_stats(project_name: str):
 
 @stats_bp.route('/project/<project_name>/stats')
 def stats_page(project_name: str):
-    """The statistics tab (the numbers come from api_stats)."""
+    """The statistics page (the numbers come from api_stats)."""
     if _project_dir(project_name) is None:
         return '專案不存在', 404
     pm = TaskManager().get_or_load_pm(project_name, current_app.config['PROJECTS_DIR'])
-    with pm.mutex:
-        progress = pm.get_progress()
-    return render_template('project/stats.html', project_name=project_name,
-                           title=pm.data.title, author=pm.data.author,
-                           progress=progress, active_tab='stats')
+    return views.project_page('project/stats.html', project_name, pm, 'stats')
