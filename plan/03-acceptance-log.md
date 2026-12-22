@@ -8514,3 +8514,35 @@ translate.py validate projects/X ; translate.py export -p projects/X
 - A two-column paper, a book whose notes are page footnotes (both books' notes are endnotes or
   table notes), Ctrl-C during a conversion (the session folders of calls in flight stay, as for
   translation: CLAUDE.md, CopilotSDK).
+
+## PDF book as a translation project (2.3.0)
+
+Final code of the PR (after three review rounds), the text-layer test book of the 2.2.0 entry,
+pages 25-56 (32 pages), as a project under the worktree's `projects/`. Defaults as in 2.2.0.
+REAL calls.
+
+| step | result |
+|---|---|
+| `pdf2epub BOOK.pdf --project --review --pages 25-56` | stage `review`; 32 ok; outline, 93 headings; 65 calls, 838k tokens in / 32k out |
+| `start` before generate | refused, the message names `pdf generate` |
+| `pdf redo 30 --note TEXT` | page 30 rebuilt (status ok, 2 calls), the note kept in the page record; stage back to `review` |
+| `pdf generate` | 2 chapters, 39 segments; stage `generated` |
+| `model set -b copilot-sdk -m claude-sonnet-5.5`, `brief set`, then `pdf generate` again | backend, model and brief kept |
+| `start -w 10` | 39/39 translated |
+| `export` (bilingual-horizontal) | 39 translated, 0 kept in English; EPUBCheck 0 errors, 0 warnings |
+| `pdf redo 31`, `pdf generate` after translation | both refused (conversion locked, exit 1) |
+
+- Copilot session folders: 439 before, 439 after.
+- `init` of the project's `conversion/book.epub` creates a separate project named after that
+  file (the PDF project is not touched); removed after the check.
+
+### Known limits (accepted in review)
+
+- The default CLI flow (without `--review`) generates even when a page failed; once
+  translation starts, that page cannot be redone.
+- A standalone `pdf2epub --work` pointed at a project's `conversion/` bypasses the project's
+  stage and lock.
+- A redo interrupted before its page is written, or one whose rebuild fails, loses its note.
+- A password-protected PDF is accepted at creation and fails at conversion.
+- A `--pages` range outside the PDF is stored before it is refused; run `pdf convert` again
+  with a valid `--pages`.

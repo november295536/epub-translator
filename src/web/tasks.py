@@ -18,6 +18,7 @@ from src.core.translator import (
     TranslationOutcome, UnexpectedStreak, record_failure_log, translate_segment,
 )
 from src.glossary.glossary_manager import GlossaryManager
+from src.pdf import project as pdf_project
 
 logger = logging.getLogger(__name__)
 
@@ -328,6 +329,11 @@ class TaskManager:
                 raise FileNotFoundError('專案不存在')
             lock.acquire()  # raises ProjectLockedError
             try:
+                # A PDF project whose conversion changed after generate: its
+                # project.json is the old book
+                refused = pdf_project.translation_refused(project_dir)
+                if refused:
+                    raise ValueError(refused)
                 pm = ProjectManager(project_dir)
                 pm.load()
 

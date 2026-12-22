@@ -110,11 +110,18 @@ pip install -r requirements-pdf.txt
 python3 translate.py pdf2epub book.pdf --init        # 轉成 pdf-work/book.epub，再建立專案
 python3 translate.py pdf2epub book.pdf --pages 40-45 # 只轉幾頁試看
 python3 translate.py pdf2epub book.pdf --toc-pages 7-10 --redo 12,45-47
+python3 translate.py pdf2epub book.pdf --project     # 建立專案 projects/book/：轉換、產生 EPUB，即可翻譯
+python3 translate.py pdf2epub book.pdf --project --review   # 頁面轉完就停（審閱階段）
+python3 translate.py pdf status -p projects/book     # 階段、各狀態頁數、tokens、問題
+python3 translate.py pdf redo -p projects/book 12,45 --note "表格的欄位對齊"   # 重做幾頁，說明只給這幾頁
+python3 translate.py pdf convert -p projects/book    # 接續轉換（結構改過後也用它）
+python3 translate.py pdf generate -p projects/book   # 由頁面產生 EPUB，建立可翻譯的專案
 ```
 
 - 每一頁：重建模型（預設 `claude-opus-5.5` high）看頁面圖片（前後頁當上下文）與文字層、Docling 的讀取結果，寫成 XHTML；另一家的核對模型（預設 `gpt-6.2-sol` high）對照圖片與字詞差異清單列出問題；有問題時修正一次。書的標題結構先決定一次（PDF 書籤，否則目錄頁）。
 - 中間結果都在工作目錄 `pdf-work/<檔名>/`（含書的內容，只留在本機）：中斷後再執行同一個指令會接續，已完成且輸入沒變的頁面不重做。設定存在 `settings.json`，旗標會改寫它（`--pages all`、`--toc-pages auto` 改回預設）。
 - `report.html`：每頁的圖片、重建結果、狀態（`ok`、`disputed`、`failed`）與核對的問題，可只看有問題的頁面；用 `--redo` 重做指定頁面。
+- PDF 專案（`--project`）：`projects/<名稱>/source.pdf`、工作目錄 `conversion/`，階段 `converting`（還有頁面要轉換）→ `review`（頁面已轉完）→ `generated`（已產生 `source.epub` 與 `project.json`，和 `init` 建立的專案一樣）。翻譯開始前可以重做頁面再產生一次（取代 EPUB 與專案資料，保留術語表）；**任一段落開始翻譯後轉換就鎖定**，重做、產生都會被拒絕。尚未產生 EPUB 時，`start` 等翻譯指令會說明目前階段與下一步。
 
 ## 翻譯流程重點
 

@@ -19,6 +19,7 @@ from src.core.translator import (
     record_failure_log, remove_failure_log, translate_segment,
 )
 from src.glossary.glossary_manager import GlossaryManager, load_glossary
+from src.pdf import project as pdf_project
 from src.web.tasks import TaskManager, setup_project_logging, teardown_project_logging
 
 logger = logging.getLogger(__name__)
@@ -108,6 +109,9 @@ def update_segment(project_name: str, segment_id: str):
             seg = pm._find(segment_id)
             if seg.passthrough:
                 return _passthrough_refused()
+            refused = pdf_project.translation_refused(pm.project_dir)   # a stale PDF project
+            if refused:
+                return jsonify({'error': refused}), 409
             gm = _glossary(pm.project_dir)
             issues = []
             if data['text'].strip():  # an empty text clears the translation
@@ -182,6 +186,9 @@ def approve_segment(project_name: str, segment_id: str):
             seg = pm._find(segment_id)
             if seg.passthrough:
                 return _passthrough_refused()
+            refused = pdf_project.translation_refused(pm.project_dir)   # a stale PDF project
+            if refused:
+                return jsonify({'error': refused}), 409
             approved = text or seg.translated_text
             if not approved.strip():
                 return jsonify({'error': '沒有譯文可以核可'}), 422
@@ -212,6 +219,9 @@ def retranslate_segment(project_name: str, segment_id: str):
         seg = next((s for s in pm.data.segments if s.segment_id == segment_id), None)
         if not seg:
             return jsonify({'error': f'Segment {segment_id} not found'}), 404
+        refused = pdf_project.translation_refused(pm.project_dir)   # a stale PDF project
+        if refused:
+            return jsonify({'error': refused}), 409
         revision = seg.revision
         source = (seg.html, seg.text)  # a replaced project has other text
         if seg.passthrough:
@@ -243,6 +253,11 @@ def retranslate_segment(project_name: str, segment_id: str):
                 segment_result(events, segment_id, outcome, 'dropped', 'project_replaced')
                 end = {'state': 'completed', 'dropped': 1}
                 return jsonify({'error': '專案已在翻譯期間被重新建立，未套用新譯文'}), 409
+            refused = pdf_project.translation_refused(pm.project_dir)   # converted meanwhile
+            if refused:
+                segment_result(events, segment_id, outcome, 'dropped', 'project_replaced')
+                end = {'state': 'completed', 'dropped': 1}
+                return jsonify({'error': refused}), 409
             if not pm.apply_outcome(segment_id, outcome, revision=revision):
                 segment_result(events, segment_id, outcome, 'dropped', 'edited_during_call')
                 end = {'state': 'completed', 'dropped': 1}
