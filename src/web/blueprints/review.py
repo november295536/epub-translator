@@ -109,6 +109,9 @@ def update_segment(project_name: str, segment_id: str):
             seg = pm._find(segment_id)
             if seg.passthrough:
                 return _passthrough_refused()
+            refused = pdf_project.translation_refused(pm.project_dir)   # a stale PDF project
+            if refused:
+                return jsonify({'error': refused}), 409
             gm = _glossary(pm.project_dir)
             issues = []
             if data['text'].strip():  # an empty text clears the translation
@@ -183,6 +186,9 @@ def approve_segment(project_name: str, segment_id: str):
             seg = pm._find(segment_id)
             if seg.passthrough:
                 return _passthrough_refused()
+            refused = pdf_project.translation_refused(pm.project_dir)   # a stale PDF project
+            if refused:
+                return jsonify({'error': refused}), 409
             approved = text or seg.translated_text
             if not approved.strip():
                 return jsonify({'error': '沒有譯文可以核可'}), 422

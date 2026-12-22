@@ -537,3 +537,62 @@ def test_one_conversion_change_at_a_time_in_one_process(converted):
         pp.edit_page(converted, 1, '<p>x</p>', busy=busy)
     assert owned == [True]
     assert pp.approve_page(converted, 1, busy=lambda: False)['status'] == 'approved'   # released
+
+
+def test_review_save_and_approve_refused_on_a_stale_pdf_project(converted):
+    pp.generate(converted)
+    pp.edit_page(converted, 1, '<p>Edited title page.</p>')      # back to review
+    seg = next(s for s in ProjectManager(converted).load().segments if not s.passthrough)
+    with _web(converted) as client:
+        response = client.post(f'/api/projects/book/segments/{seg.segment_id}',
+                               json={'text': seg.html})
+        assert response.status_code == 409 and 'pdf generate' in response.get_json()['error']
+        response = client.post(f'/api/projects/book/segments/{seg.segment_id}/approve',
+                               json={'text': seg.html})
+        assert response.status_code == 409 and 'pdf generate' in response.get_json()['error']
+    assert not pp.translation_started(converted)
+    pp.generate(converted)                                        # not wedged
+
+
+def test_translation_refused_while_a_conversion_change_runs_in_this_process(converted, monkeypatch):
+    pp.generate(converted)
+    assert pp.translation_refused(converted) is None
+    seen = []
+    run = pp.pipeline.run
+
+    def during(*args, **kwargs):
+        seen.append(pp.translation_refused(converted))
+        return run(*args, **kwargs)
+    monkeypatch.setattr(pp.pipeline, 'run', during)
+    pp.generate(converted)
+    assert seen == ['PDF 轉換正在變更中，請稍候再試']
+    assert pp.translation_refused(converted) is None              # released
+
+
+def test_generate_checks_again_before_replacing_the_project(converted, monkeypatch):
+    pp.generate(converted)
+    run = pp.pipeline.run
+
+    def translated_meanwhile(*args, **kwargs):
+        result = run(*args, **kwargs)
+        _mark_one_translated(converted)
+        return result
+    monkeypatch.setattr(pp.pipeline, 'run', translated_meanwhile)
+    with pytest.raises(pp.ConversionLockedError):
+        pp.generate(converted)
+    assert pp.translation_started(converted)                      # the translation kept
+    busy = []
+
+    def started_meanwhile(*args, **kwargs):
+        busy.append(True)
+        return run(*args, **kwargs)
+    monkeypatch.setattr(pp.pipeline, 'run', started_meanwhile)
+    pm = ProjectManager(converted)
+    pm.load()
+    for s in pm.data.segments:
+        if not s.passthrough:
+            s.status, s.translated_text = SegmentStatus.PENDING, ''
+    pm.save()
+    with pytest.raises(ProjectLockedError, match='翻譯中'):
+        pp.generate(converted, busy=lambda: bool(busy))
+    assert pp.stage(converted) == 'generated'

@@ -110,7 +110,10 @@ def translation_refused(project_dir: str) -> str | None:
     """Why translation cannot start: a PDF project whose stage is not
     `generated` (its project.json is older than the pages); None otherwise.
     Callers check it under the project lock (CLI start, web start and
-    retranslate)."""
+    retranslate, review save/approve); also while this process changes the
+    conversion (a generate replaces project.json; never blocks)."""
+    if _changing(project_dir):
+        return 'PDF 轉換正在變更中，請稍候再試'
     current = stage(project_dir)
     if current is None or current == 'generated':
         return None
@@ -128,6 +131,13 @@ def _change_lock(project_dir: str) -> threading.Lock:
     key = os.path.realpath(project_dir)
     with _changes_guard:
         return _changes.setdefault(key, threading.Lock())
+
+
+def _changing(project_dir: str) -> bool:
+    """Whether a conversion change of the project runs in this process."""
+    with _changes_guard:
+        lock = _changes.get(os.path.realpath(project_dir))
+    return lock is not None and lock.locked()
 
 
 class _Change:
@@ -153,13 +163,10 @@ class _Change:
             raise ProjectLockedError(f'PDF 轉換正在進行另一項變更：{self.project_dir}')
         try:
             with self.mutex:
-                if self.busy is not None and self.busy():
-                    raise ProjectLockedError(f'專案正在翻譯中：{self.project_dir}')
+                self._check_busy()
                 self.lock.acquire()            # raises ProjectLockedError
                 try:
-                    if translation_started(self.project_dir):
-                        raise ConversionLockedError(
-                            '翻譯已開始：PDF 轉換已鎖定，頁面、結構與 EPUB 都不能再改（翻譯會對不上）')
+                    self._check_started()
                     return work_dir(self.project_dir), read_state(self.project_dir)
                 except BaseException:
                     self.lock.release()
@@ -167,6 +174,15 @@ class _Change:
         except BaseException:
             self.change.release()
             raise
+
+    def _check_busy(self) -> None:
+        if self.busy is not None and self.busy():
+            raise ProjectLockedError(f'專案正在翻譯中：{self.project_dir}')
+
+    def _check_started(self) -> None:
+        if translation_started(self.project_dir):
+            raise ConversionLockedError(
+                '翻譯已開始：PDF 轉換已鎖定，頁面、結構與 EPUB 都不能再改（翻譯會對不上）')
 
     def write_state(self, work: WorkDir, state: dict, **changes) -> dict:
         with self.mutex:
@@ -249,6 +265,9 @@ def generate(project_dir: str, progress=lambda _msg: None,
         result = pipeline.run(work.source_pdf, work, out=work.file(BOOK_EPUB), from_step='generate',
                               progress=progress, backend=_NoCalls())
         with change.mutex:
+            # checked again: the mutex was free while the EPUB was assembled
+            change._check_busy()
+            change._check_started()
             old = ProjectManager(project_dir)
             kept = old.load() if old.exists() else None
             created = project_create.create_project(project_dir, result.epub)

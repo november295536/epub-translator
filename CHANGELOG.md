@@ -22,9 +22,11 @@ Newest first. Each pull request that changes `src/`, `translate.py` or
   translation; before that, generate replaces `source.epub` and
   `project.json` (glossary and the translation settings — backend, model,
   effort, timeout, brief — kept, event record set aside). A conversion
-  setting refused changes nothing. Translation (CLI `start`, web start and
-  retranslate) is refused on a PDF project whose stage is not `generated`
-  (its EPUB is older than the pages). `init` and the web create refuse a PDF
+  setting refused changes nothing. Translation (CLI `start`, web start,
+  retranslate, review save and approve) is refused on a PDF project whose
+  stage is not `generated` (its EPUB is older than the pages) and while a
+  conversion change of the project runs in the same process; generate checks
+  again under the project mutex before it replaces `project.json`. `init` and the web create refuse a PDF
   project's directory. In one process (the web) one conversion change runs at
   a time per project (a second one: `ProjectLockedError`), under the
   project mutex for its checks and writes, and refused while the caller's
