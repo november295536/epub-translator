@@ -2,6 +2,8 @@
 any other project module is imported (the version is injected)."""
 
 import ast
+import glob
+import importlib.util
 import os
 import shutil
 import subprocess
@@ -105,3 +107,20 @@ def test_mutation_script_checks_the_interpreter_first(tmp_path, version, message
                           cwd=ROOT, capture_output=True, text=True, timeout=60,
                           env=dict(os.environ, PATH=f'{tmp_path}:{os.environ["PATH"]}'))
     assert (proc.returncode, proc.stdout, proc.stderr) == (2, '', message + '\n')
+
+
+@pytest.mark.skipif(PACKAGE != 'src', reason="the mutation runner's copy has the package renamed")
+def test_mutation_run_covers_every_source_file():
+    """A file missing from the list is never mutated, without a word; a
+    package whose references are not renamed breaks the whole run."""
+    path = os.path.join(ROOT, 'scripts', 'verify', 'mutation.py')
+    spec = importlib.util.spec_from_file_location('mutation', path)
+    mutation = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mutation)
+    sources = {os.path.relpath(p, ROOT)
+               for p in glob.glob(os.path.join(ROOT, 'src', '**', '*.py'), recursive=True)
+               if os.path.getsize(p)}
+    assert sources - set(mutation.FILES) == set()
+    assert [f for f in mutation.FILES if not os.path.isfile(os.path.join(ROOT, f))] == []
+    packages = {f.split('/')[1] for f in sources if f.count('/') > 1}
+    assert [p for p in sorted(packages) if not mutation.MODULE_REF.search(f'import src.{p}.x')] == []
