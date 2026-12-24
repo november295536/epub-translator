@@ -33,16 +33,18 @@ available.`) and a refused effort (`Model 'x' does not support reasoning
 effort configuration`, `Reasoning effort 'x' is not supported for model
 'y'`) are JSON-RPC errors before any model call; a runtime that died fails
 the call in flight with ProcessExitedError. Rate limits, expired logins and
-refusals were not observed: the patterns are copilot_cli's (documented rate
-limit messages, guessed login and refusal ones). Only error messages are
-searched, never a reply.
+refusals were not observed: see the patterns in copilot_models.py. Only error
+messages are searched, never a reply, so a translation that mentions a rate
+limit is never taken for one.
 """
 
 from __future__ import annotations
 
 import asyncio
 import atexit
+import base64
 import concurrent.futures
+import dataclasses
 # Imported now so that its exit hook (which shuts the executors down) is
 # registered before this module's, and so runs after it
 import concurrent.futures.thread  # noqa: F401
@@ -58,10 +60,13 @@ from src.llm.base import (
     AuthError, BackendUnavailableError, CallTimeoutError, CancelledError, Capabilities, LLMError, LLMRequest,
     LLMResponse, ModelInfo, RateLimitError, RefusalError, TransientError, Usage,
 )
-from src.llm.cli import ERROR_CHARS, POLL_SECONDS, SYSTEM_PROMPT, flatten_prompt
-from src.llm.copilot_cli import (
+from src.llm.common import (
+    ERROR_CHARS, IMAGE_TYPES, IMAGES_REFUSED_MESSAGE, POLL_SECONDS, SYSTEM_PROMPT,
+    flatten_prompt, image_type, redact,
+)
+from src.llm.copilot_models import (
     _AUTH_PATTERN, _EFFORT_REJECTED_PATTERN, _RATE_LIMIT_PATTERN, _REFUSAL_PATTERN,
-    _UNAVAILABLE_PATTERN, AUTH_HINT, EFFORT_REJECTED_MESSAGE, MODELS, CopilotCLI, redact,
+    _UNAVAILABLE_PATTERN, AUTH_HINT, DEFAULT_MODEL, EFFORT_REJECTED_MESSAGE, MODELS,
 )
 
 # Bound on the abort and the wait for the session to go idle; it is then
@@ -99,7 +104,7 @@ def _new_client():
     path = shutil.which('copilot')
     if path is None:
         raise BackendUnavailableError(MISSING_CLI_MESSAGE)
-    # A neutral working directory, as for the CLI backends
+    # A neutral working directory: away from the caller's repository
     return CopilotClient(mode='coding-agent', runtime=RuntimeConnection.for_spawned_stdio(
         path=path, working_directory=tempfile.gettempdir()))
 
@@ -123,6 +128,19 @@ def session_options(request: LLMRequest) -> dict:
     if request.effort:
         options['inference'] = {'reasoning_effort': request.effort}
     return options
+
+
+def _attachments(request: LLMRequest) -> dict:
+    """The `attachments` argument of `send_and_wait` for the request's
+    images (inline base64 blobs); none without images. ValueError for an
+    image `image_type` refuses."""
+    if not request.images:
+        return {}
+    types = [image_type(image) for image in request.images]
+    return {'attachments': [
+        {'type': 'blob', 'data': base64.b64encode(image.data).decode('ascii'),
+         'mimeType': mime, 'displayName': f"page-{n}.{IMAGE_TYPES[mime]}"}
+        for n, (image, mime) in enumerate(zip(request.images, types), 1)]}
 
 
 def _error(error: Exception, messages: List[str]) -> LLMError:
@@ -276,21 +294,37 @@ def _close_runtime() -> None:
 
 
 class CopilotSDK:
-    name = 'copilot-sdk'
-    default_model = CopilotCLI.default_model
-    auth_hint = AUTH_HINT
-    capabilities = CopilotCLI.capabilities
+    name = 'copilot'
+    label = 'Copilot'
+    default_model = DEFAULT_MODEL
+    # images: for the models whose ModelInfo has them
+    capabilities = Capabilities(
+        separate_system=False, multi_turn=False, reports_usage=True,
+        sampling_params=False, suggested_concurrency=1, images=True,
+    )
 
     def list_models(self) -> List[ModelInfo]:
         return list(MODELS)
 
     def complete(self, request: LLMRequest,
                  cancel: threading.Event) -> LLMResponse:
+        deadline = time.monotonic() + request.timeout
         if cancel.is_set():
             raise CancelledError('cancelled')
-        deadline = time.monotonic() + request.timeout
+        if not request.model:
+            # None named: the default, also for the session (never the runtime's own)
+            request = dataclasses.replace(request, model=self.default_model)
+        if request.images and not any(m.images for m in MODELS if m.alias == request.model):
+            # Before any call: every call of this model with images would fail alike
+            raise BackendUnavailableError(f'{IMAGES_REFUSED_MESSAGE}：{request.model}')
+        # Built here, so a bad image fails before any session
+        extra = _attachments(request)
+        prompt = flatten_prompt(request)
+        # After all preparation: a request past its deadline is never submitted
+        if time.monotonic() >= deadline:
+            raise CallTimeoutError(f'{self.name} timed out after {request.timeout:g} s')
         stop = asyncio.Event()
-        future = _runtime.submit(self._turn(request, flatten_prompt(request), stop, cancel), stop)
+        future = _runtime.submit(self._turn(request, prompt, stop, cancel, extra), stop)
         try:
             while True:
                 try:
@@ -315,11 +349,12 @@ class CopilotSDK:
             _runtime.stop_turn(stop)
 
     async def _turn(self, request: LLMRequest, prompt: str, stop: asyncio.Event,
-                    cancel: threading.Event) -> LLMResponse:
+                    cancel: threading.Event, extra: Optional[dict] = None) -> LLMResponse:
         """One request in a fresh session, deleted afterwards (also when
         `stop` is set: the turn is aborted first). The caller's `cancel` is
         checked too before each step (`stop` follows it only at the caller's
-        next poll). Raises only LLMErrors."""
+        next poll). `extra`: further arguments of `send_and_wait` (the
+        attachments). Raises only LLMErrors."""
         usages, messages = [], []
         idle = asyncio.Event()
 
@@ -352,7 +387,8 @@ class CopilotSDK:
             session.on(record)
             check()  # the caller may have given up while the session was created
             running = True
-            reply = await _until(session.send_and_wait(prompt, timeout=request.timeout), stop)
+            reply = await _until(session.send_and_wait(
+                prompt, timeout=request.timeout, **(extra or {})), stop)
             running = False  # raised: aborted (a timeout leaves the turn running)
         except Exception as e:
             raise _error(e, messages)
@@ -388,7 +424,7 @@ class CopilotSDK:
                 await client.delete_session(session_id)
         except Exception:
             if created:
-                logger.warning('copilot-sdk: session %s not deleted; its folder in '
+                logger.warning('copilot: session %s not deleted; its folder in '
                                '~/.copilot/session-state/ is left', session_id)
 
 
@@ -396,5 +432,9 @@ def _usage(usages: list) -> Optional[Usage]:
     """The tokens of the session's model calls, summed; None when it reported none."""
     if not usages:
         return None
+    def cached(field):  # part of input_tokens
+        values = [v for v in (getattr(u, field, None) for u in usages) if v is not None]
+        return sum(values) if values else None
     return Usage(sum(u.input_tokens or 0 for u in usages),
-                 sum(u.output_tokens or 0 for u in usages))
+                 sum(u.output_tokens or 0 for u in usages),
+                 cached('cache_read_tokens'), cached('cache_write_tokens'))

@@ -829,7 +829,7 @@ class TestRound1Guards:
         assert r.status_code == 200
         TaskManager._instance = None
 
-    def test_overview_and_home_status(self, tmp_path):
+    def test_page_counts_and_home_status(self, tmp_path):
         from src.web.blueprints.home import _get_status
         from src.web.server import create_app
         from src.web.tasks import TaskManager
@@ -838,8 +838,9 @@ class TestRound1Guards:
         projects.mkdir()
         project_dir = _project(projects, _book(tmp_path), {}, name='p', rules=2)
         client = create_app(projects_dir=str(projects)).test_client()
-        page = client.get('/project/p/overview').data.decode()
-        assert '已翻譯 0 字' in page and '含 2 段原樣保留的程式碼（不需翻譯）' in page
+        # the 2 code segments kept as they are count in no page's numbers
+        total = len(_load(project_dir).data.segments) - 2
+        assert f'0 / {total} 段' in client.get('/project/p/translation').data.decode()
         assert client.get('/api/projects').get_json()[0]['status'] == 'pending'
         pm = _load(project_dir)
         for seg in pm.data.segments:
@@ -847,8 +848,8 @@ class TestRound1Guards:
                 pm.mark_translated(seg.segment_id, TRANSLATIONS.get(seg.segment_id, 'x'))
         pm.save()
         assert client.get('/api/projects').get_json()[0]['status'] == 'in_progress'
-        words = sum(s.word_count for s in pm.data.segments if not s.passthrough)
-        assert f'已翻譯 {words:,} 字' in client.get('/project/p/overview').data.decode()
+        assert f'<span class="step-detail">{total} 段</span>' in client.get(
+            '/project/p/translation').data.decode()
         for seg in pm.data.segments:
             if not seg.passthrough:
                 seg.status = SegmentStatus.REVIEWED

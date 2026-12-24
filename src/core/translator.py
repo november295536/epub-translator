@@ -1,4 +1,4 @@
-"""Translation engine - calls Claude CLI to translate text segments."""
+"""Translation engine - calls the project's model provider to translate text segments."""
 
 from __future__ import annotations
 
@@ -29,8 +29,8 @@ logger = logging.getLogger(__name__)
 
 
 def available_models(backend: str | None = None) -> list[dict]:
-    """The models of the backend named `backend` (None: the default one), as
-    dicts (alias, label, description)."""
+    """The models of the provider `backend` (None: the one of a project that
+    names none), as dicts of ModelInfo."""
     return [asdict(m) for m in llm.backend_for(backend).list_models()]
 
 
@@ -39,9 +39,11 @@ def default_model(backend: str | None = None) -> str:
     return llm.backend_for(backend).default_model
 
 
-def available_backends() -> list[dict]:
-    """Every backend a project can use: name and models."""
-    return [{'name': name, 'models': available_models(name)} for name in llm.BACKENDS]
+def available_providers() -> list[dict]:
+    """Every provider with its models: the one shape of every page and API
+    answer that offers a choice of a model."""
+    return [{'name': name, 'label': llm.provider_label(name), 'default_model': default_model(name),
+             'models': available_models(name)} for name in llm.BACKENDS]
 
 _SHARED_RULES = """1. 使用台灣慣用的繁體中文用語
 2. 專業術語請保留原文並用括號標註，例如：機器學習（machine learning）
@@ -69,7 +71,7 @@ _RESTRUCTURE_HTML = ('- 不要逐句對譯，先理解整段語意，再用自�
                      '可以在同一個區塊內合併、拆分句子或調整語序，但不可合併或拆分區塊')
 
 # Order kept in Phase 7 (plan/02-improvement-plan.md, Phase 7 part A): both
-# CLI backends send the prompt as one message, so moving text inside it is
+# The backends send the prompt as one message, so moving text inside it is
 # not expected to help caching, and moving the per-segment sections down
 # would put the HTML right after the context, with nothing marking where
 # the source starts.
@@ -404,7 +406,7 @@ class _Session:
             except BaseException as e:
                 # Recorded first, whatever it is (codes and class name only)
                 self.record(kind, time.monotonic() - started, events.error_outcome(e), error=e,
-                            chars_in=chars_in)
+                            chars_in=chars_in, images=request.images)
                 if (not isinstance(e, LLMError) or isinstance(
                         e, (RateLimitError, AuthError, BackendUnavailableError, CancelledError))):
                     raise
@@ -430,7 +432,7 @@ class _Session:
             # Recorded once its check is known (checked)
             self.pending = (kind, time.monotonic() - started, {
                 'usage': response.usage, 'chars_in': chars_in, 'chars_out': len(response.text),
-                'truncated': response.stop_reason == 'truncated'})
+                'images': request.images, 'truncated': response.stop_reason == 'truncated'})
             return clean(response.text)
         self.fail('transient', self.attempts[-1][0])
 

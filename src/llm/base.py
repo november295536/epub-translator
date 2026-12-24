@@ -1,16 +1,16 @@
 """LLM backend interface: request, response, capabilities and errors.
 
-Shaped around what an HTTP API can do; CLI backends degrade where they
-cannot (see CLIBackend in src/llm/cli.py).
+Shaped around what an HTTP API can do; the backends degrade where they
+cannot (src/llm/copilot_sdk.py, src/llm/claude_sdk.py).
 """
 
 from __future__ import annotations
 
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import List, Optional, Protocol, Tuple
 
-# The reasoning effort levels both CLIs know, lowest first (each model
+# The reasoning effort levels both providers know, lowest first (each model
 # declares the ones it takes in ModelInfo.efforts)
 EFFORT_LEVELS = ('low', 'medium', 'high', 'xhigh', 'max')
 # Every level a model may declare: also Copilot's `none`, which some of its
@@ -26,8 +26,19 @@ class Message:
 
 @dataclass
 class Usage:
-    input_tokens: int
+    input_tokens: int                 # all of it, the cache tokens included
     output_tokens: int
+    # The parts of the input read from and written to the provider's prompt
+    # cache; None when the provider did not report it (0 is a report)
+    cache_read: Optional[int] = None
+    cache_write: Optional[int] = None
+
+
+@dataclass
+class Image:
+    """An image sent with a request (e.g. a page of a PDF)."""
+    data: bytes
+    mime_type: str                    # e.g. image/png
 
 
 @dataclass
@@ -39,6 +50,9 @@ class LLMRequest:
     temperature: Optional[float] = None  # hints; ignored if unsupported
     max_output_tokens: Optional[int] = None
     effort: Optional[str] = None      # a level the model accepts; None: pass none
+    # Sent with the last message; only a backend whose capabilities have
+    # `images` takes them (for a model whose ModelInfo has `images`)
+    images: List[Image] = field(default_factory=list)
 
 
 @dataclass
@@ -56,6 +70,7 @@ class Capabilities:
     reports_usage: bool
     sampling_params: bool
     suggested_concurrency: int
+    images: bool = False              # requests may carry images
 
 
 @dataclass
@@ -66,6 +81,9 @@ class ModelInfo:
     # The reasoning effort levels the model accepts (of KNOWN_LEVELS);
     # empty: it cannot be configured, and no level is passed
     efforts: Tuple[str, ...] = ()
+    # The model takes image input (measured: scripts/verify/pdf_image_check.py,
+    # claude_sdk_check.py)
+    images: bool = False
 
 
 class LLMError(Exception):
@@ -113,10 +131,10 @@ class CancelledError(LLMError):
 
 
 class LLMBackend(Protocol):
-    name: str
+    name: str              # of its provider (project.json `backend`)
+    label: str             # the provider's name as shown to the user
     capabilities: Capabilities
     default_model: str     # alias used when a project names none
-    auth_hint: str         # what the user should do after an AuthError
 
     def list_models(self) -> List[ModelInfo]: ...
 

@@ -12,7 +12,7 @@ from src.core.segmenter import Segment, SegmentType
 from src.core.translator import RateLimitError
 from src.web.tasks import TaskManager, TranslationTask
 from src.llm.fake import FakeBackend
-from tests.conftest import echo_reply, like, use_fake_backend
+from tests.conftest import CLAUDE_CALL, reply_of, sent, echo_reply, like, use_fake_backend
 
 
 PROJECT_NAME = 'test_project'
@@ -476,7 +476,8 @@ class TestModelAPI:
         assert response.status_code == 200
         data = response.get_json()
         assert data['current'] == 'sonnet'
-        assert len(data['available']) == 3
+        assert [p['name'] for p in data['providers']] == ['copilot', 'claude']
+        assert len(data['providers'][1]['models']) == 3
 
     def test_set_model(self, client, project_with_translations):
         response = client.put(
@@ -538,7 +539,7 @@ class TestModelAPI:
 
     @pytest.mark.parametrize('body, saved', [
         ({'model': 'opus'}, (None, 'opus')),
-        ({'model': 'fake-model', 'backend': 'copilot-cli'}, ('copilot-cli', 'fake-model')),
+        ({'model': 'fake-model', 'backend': 'copilot'}, ('copilot', 'fake-model')),
     ])
     def test_failed_save_restores_backend_and_model(self, client, project_with_translations,
                                                     monkeypatch, body, saved):
@@ -547,7 +548,7 @@ class TestModelAPI:
         import src.llm as llm
         from src.llm.fake import FakeBackend
         from src.web.tasks import TaskManager
-        monkeypatch.setitem(llm.BACKENDS, 'copilot-cli', lambda: FakeBackend([]))
+        monkeypatch.setitem(llm.BACKENDS, 'copilot', lambda: FakeBackend([]))
         pm = ProjectManager(os.path.join(project_with_translations, PROJECT_NAME))
         pm.load()
         pm.set_model('haiku')
@@ -1403,15 +1404,12 @@ class TestTermExtractionCoverage:
         pm = ProjectManager(project_dir)
         pm.create('/path/to/book.epub', 'Test Book', 'Author', segments)
 
-        mock_result = MagicMock()
-        mock_result.returncode = 0
-        mock_result.stdout = '[]'
-        mock_result.stderr = ''
+        mock_result = reply_of('[]')
 
         app = create_app(projects_dir=projects_dir)
         app.config['TESTING'] = True
         _extraction_tasks.pop(PROJECT_NAME, None)
-        with patch('src.llm.cli.run_process',
+        with patch(CLAUDE_CALL,
                    return_value=mock_result) as mock_run:
             with app.test_client() as client:
                 response = client.post(
@@ -1423,9 +1421,9 @@ class TestTermExtractionCoverage:
             assert not _extraction_tasks[PROJECT_NAME]['running']
         _extraction_tasks.pop(PROJECT_NAME, None)
 
-        sent = '\n'.join(c[0][0][2] for c in mock_run.call_args_list)
-        assert 'zorblatt' in sent
-        assert 'CODEONLYMARK' not in sent
+        prompts = '\n'.join(sent(mock_run))
+        assert 'zorblatt' in prompts
+        assert 'CODEONLYMARK' not in prompts
 
 
 class TestRetranslateContext:
@@ -1435,18 +1433,15 @@ class TestRetranslateContext:
         from src.glossary.glossary_manager import GlossaryManager
         GlossaryManager(os.path.join(project_with_translations, PROJECT_NAME,
                                      'glossary.json')).add_term('GLOSSMARK', '詞彙')
-        mock_result = MagicMock()
-        mock_result.returncode = 0
-        mock_result.stdout = '<h2 k="1">第二章</h2>'
-        mock_result.stderr = ''
+        mock_result = reply_of('<h2 k="1">第二章</h2>')
 
-        with patch('src.llm.cli.run_process',
+        with patch(CLAUDE_CALL,
                    return_value=mock_result) as mock_run:
             response = client.post(
                 f'/api/projects/{PROJECT_NAME}/segments/ch2_seg0001/retranslate')
 
         assert response.status_code == 200
-        prompt = mock_run.call_args[0][0][2]
+        prompt = sent(mock_run)[-1]
         assert 'Second paragraph.' not in prompt   # last segment of chapter 1
         assert 'Chapter 2 content.' in prompt      # next segment, same chapter
         assert 'GLOSSMARK → 詞彙' in prompt         # small glossary: all entries
@@ -1457,7 +1452,7 @@ class TestWorkerContext:
 
     @pytest.mark.parametrize('num_workers', [1, 3])
     def test_worker_prompts(self, tmp_path, make_context_project, num_workers):
-        from tests.conftest import fake_claude_run, assert_context_prompts
+        from tests.conftest import context_reply, assert_context_prompts
         projects_dir = str(tmp_path)
         project_dir = make_context_project(os.path.join(projects_dir, PROJECT_NAME))
 
@@ -1468,14 +1463,14 @@ class TestWorkerContext:
                                total=5, num_workers=num_workers)
         _setup_task_pm(task, projects_dir)
 
-        with patch('src.llm.cli.run_process',
-                   side_effect=fake_claude_run) as mock_run:
+        with patch(CLAUDE_CALL,
+                   side_effect=context_reply) as mock_run:
             thread = threading.Thread(target=tm._run_translation, args=(task,))
             thread.start()
             thread.join(timeout=20)
 
         assert task.state == 'completed'
-        prompts = [c[0][0][2] for c in mock_run.call_args_list]
+        prompts = sent(mock_run)
         assert len(prompts) == 5
         assert_context_prompts(prompts, project_dir)
         TaskManager._instance = None
@@ -1687,6 +1682,17 @@ class TestRetranslateOutcome:
         seg = _load(project_with_translations)['ch1_seg0003']
         assert (seg.status, seg.model) == (SegmentStatus.TRANSLATED, 'sonnet')
 
+    def test_retranslation_counts_as_an_edit(self, client, project_with_translations):
+        """A running task's result for the text before it is then dropped."""
+        url = f'/api/projects/{PROJECT_NAME}/segments/ch1_seg0002/retranslate'
+        before = _load(project_with_translations)['ch1_seg0002'].revision
+        with use_fake_backend(FakeBackend([TransientError('exit 1')] * 4)):
+            assert client.post(url).status_code == 500
+        assert _load(project_with_translations)['ch1_seg0002'].revision == before
+        with use_fake_backend(FakeBackend(['<p k="1">新譯文</p>'])):
+            assert client.post(url).status_code == 200
+        assert _load(project_with_translations)['ch1_seg0002'].revision == before + 1
+
     def test_rate_limit(self, client, project_with_translations):
         with use_fake_backend(FakeBackend([RateLimitError("You've hit your limit")])):
             response = client.post(
@@ -1803,19 +1809,15 @@ class TestFailedInPages:
         html = client.get(f'/project/{PROJECT_NAME}/review/chapter/ch1').get_data(as_text=True)
         assert 'status-failed' in html
         assert 'FAILDETAIL' in html
-        html = client.get(f'/project/{PROJECT_NAME}/overview').get_data(as_text=True)
-        assert '翻譯失敗' in html
         html = client.get(f'/project/{PROJECT_NAME}/translation').get_data(as_text=True)
         assert '重試失敗段落（1）' in html
 
     def test_retry_button_hidden_without_failed(self, client):
-        # The button is always in the page (review round 1, item 22) and
-        # hidden by its x-show while the failed count is 0
+        # The button is always in the page and hidden by its x-show while
+        # the failed count is 0
         html = client.get(f'/project/{PROJECT_NAME}/translation').get_data(as_text=True)
         assert '重試失敗段落（0）' in html
-        assert 'failedCount: 0,' in html
-        html = client.get(f'/project/{PROJECT_NAME}/overview').get_data(as_text=True)
-        assert '翻譯失敗' not in html
+        assert 'x-show="failedCount() > 0' in html
 
 
 class TestTermExtractionModel:
@@ -1866,7 +1868,7 @@ class TestWorkerEventsAndLogs:
             {'event': 'progress', 'data': {'completed': 1, 'total': 2, 'percent': 50.0}},
             {'event': 'segment_complete', 'data': {'segment_id': 'ch1_seg0003',
                                                    'translated_text': ('<p>' + '譯' * 300)[:200],
-                                                   'model': 'sonnet'}},
+                                                   'provider': 'fake', 'model': 'sonnet'}},
             {'event': 'segment_error', 'data': {
                 'segment_id': 'ch2_seg0001',
                 'error': 'Translation failed after 4 attempts: boom'}},
@@ -2479,14 +2481,16 @@ class TestDeleteGuard:
 
 
 class TestBackendModels:
-    """Item 12: models, default model and auth hint come from the backend."""
+    """Item 12: models and default model come from the backend."""
 
     def test_model_api_uses_backend_models(self, client, project_with_translations):
         fake = FakeBackend(replies=[])
         with use_fake_backend(fake):
             data = client.get(f'/api/projects/{PROJECT_NAME}/model').get_json()
-            assert data['available'] == [{'alias': 'fake-model', 'label': 'Fake',
-                                          'description': '', 'efforts': []}]
+            assert data['providers'][1] == {
+                'name': 'claude', 'label': 'Fake', 'default_model': 'fake-model',
+                'models': [{'alias': 'fake-model', 'label': 'Fake', 'description': '', 'efforts': [],
+                            'images': True}]}
             assert client.put(f'/api/projects/{PROJECT_NAME}/model',
                               json={'model': 'sonnet'}).status_code == 400
             assert client.put(f'/api/projects/{PROJECT_NAME}/model',
@@ -2519,32 +2523,23 @@ class TestBackendModels:
         with use_fake_backend(FakeBackend(replies=[])):
             for page in ('translation', 'review/chapter/ch1'):
                 html = client.get(f'/project/{PROJECT_NAME}/{page}').get_data(as_text=True)
-                assert 'claude' not in html.lower()
-                assert 'sonnet' not in html
-                assert 'fake: sign in again' in html
+                assert 'sonnet' not in html and '/login' not in html
 
 
 class TestTemplatesHandleErrors:
     """Items 11 and 22: rejected saves are visible; the retry button is reactive."""
 
-    def test_review_save_and_approve_check_the_response(self, client):
-        html = client.get(f'/project/{PROJECT_NAME}/review/chapter/ch1').get_data(as_text=True)
-        assert html.count('showSaveError(segId, r, data);') == 2
-        assert 'function showSaveError' in html
-        assert '未儲存' in html
-
     def test_model_select_reverts_on_error(self, client):
         html = client.get(f'/project/{PROJECT_NAME}/translation').get_data(as_text=True)
-        # Phase 7: the select shows the stored backend/model again
-        assert "document.getElementById('model-select').value = previous;" in html
+        # the selects show the stored choice again (run in test_effort_timeout)
+        assert 'if (!await this.putSettings(changed)) Object.assign(this.choice, this.stored);' in html
         assert "this.settingsError = (data && data.error) || '模型設定失敗'" in html
 
     def test_retry_button_reactive(self, client):
         html = client.get(f'/project/{PROJECT_NAME}/translation').get_data(as_text=True)
-        assert 'failedCount: 0,' in html
-        assert 'x-show="failedCount > 0' in html
+        assert 'x-show="failedCount() > 0 && canStart()"' in html
         # complete, stopped, error, and a first status of an ended task
-        assert html.count('this.refreshFailedCount();') == 9  # see TestPhase4HeaderProgress
+        assert html.count('this.refreshChapters();') == 9  # see TestPhase4HeaderProgress
 
     def test_backend_error_event_handled(self, client):
         html = client.get(f'/project/{PROJECT_NAME}/translation').get_data(as_text=True)
@@ -3087,18 +3082,15 @@ class TestRound2StoredModelOption:
 
     def test_unlisted_stored_model_shown(self, client):
         html = client.get(f'/project/{PROJECT_NAME}/translation').get_data(as_text=True)
-        # Phase 7: options are backend/model keys
-        assert ("if (!this.availableModels.some(m => m.key === this.modelKey()))" in html)
-        assert ("{ alias: this.model, label: this.model, description: '目前設定，後端未列出',\n"
-                "                                              efforts: data.efforts, "
-                "backend: this.backend, key: this.modelKey() }") in html
+        assert ('<template x-if="!choice.info()"><option :value="choice.model" selected '
+                'x-text="choice.model + \'（目前不能用）\'"></option></template>') in html
 
     def test_model_unchanged_by_reading(self, client, project_with_translations):
         TaskManager._instance = None
         with use_fake_backend(FakeBackend()):
             data = client.get(f'/api/projects/{PROJECT_NAME}/model').get_json()
         assert data['current'] == 'sonnet'
-        assert [m['alias'] for m in data['available']] == ['fake-model']
+        assert [m['alias'] for m in data['providers'][1]['models']] == ['fake-model']
         assert _load(project_with_translations)  # loads; nothing saved
         pm = ProjectManager(os.path.join(project_with_translations, PROJECT_NAME))
         pm.load()
@@ -3230,7 +3222,7 @@ class TestRound3ReplaceProjectUnderLock:
                          lock_free_for_other_process(project_dir)))
             return real_copy(src, dst)
 
-        with patch('src.web.blueprints.projects.shutil.copy2', copy):
+        with patch('src.core.create.shutil.copy2', copy):
             self._create(client, sample_epub)
         assert seen == [(True, False)]
         assert lock_free_for_other_process(project_dir)
@@ -3273,9 +3265,9 @@ class TestRound3StoppedTaskRestartable:
 
     def test_page_offers_start_when_stopped(self, client):
         html = client.get(f'/project/{PROJECT_NAME}/translation').get_data(as_text=True)
-        assert ("<template x-if=\"state === 'idle' || state === 'completed' "
-                "|| state === 'failed' || state === 'stopped'\">") in html
-        assert "'stopped': '已停止'," in html
+        assert '<template x-if="canStart() && pendingCount() > 0">' in html
+        assert "return ['idle', 'completed', 'failed', 'stopped'].includes(this.state);" in html
+        assert "'stopped': '翻譯已停止'," in html
 
     def test_page_handles_stopped_event(self, client):
         html = client.get(f'/project/{PROJECT_NAME}/translation').get_data(as_text=True)
@@ -3513,7 +3505,7 @@ class TestRound4RetranslateAcrossReplacement:
             return [Segment(id='ch1_seg0001', html=f'<p>{text}</p>', text=text,
                             word_count=2, segment_type=SegmentType.TEXT)]
 
-        with patch('src.web.blueprints.projects.Segmenter.segment_chapter', segment_chapter):
+        with patch('src.core.create.Segmenter.segment_chapter', segment_chapter):
             response = client.application.test_client().post('/api/projects', json={
                 'epub_path': sample_epub, 'project_name': self.NAME})
         assert response.status_code == 200, response.get_json()
@@ -3745,8 +3737,7 @@ class TestRound4StreamAfterEnd:
         assert ("const ended = this._isFirstStatus "
                 "&& ['completed', 'failed', 'stopped'].includes(data.state);") in handler
         block = handler[handler.index('if (ended) {'):]
-        for line in ('this.currentSegment = null;', 'this.refreshFailedCount();',
-                     'this.eventSource.close();', 'this.eventSource = null;'):
+        for line in ('this.refreshChapters();', 'this.eventSource.close();', 'this.eventSource = null;'):
             assert line in block
 
 
@@ -3948,34 +3939,31 @@ class TestRound2Review:
 
 class TestPhase4HeaderProgress:
 
-    def test_header_bar_refreshed_when_a_run_ends(self, client):
+    def test_header_step_refreshed_when_a_run_ends(self, client):
         html = client.get(f'/project/{PROJECT_NAME}/translation').get_data(as_text=True)
-        start = html.index('async refreshFailedCount()')
+        start = html.index('async refreshChapters()')
         body = html[start:html.index('async fetchStatus(connect = true)')]  # Phase 7 round 4
-        assert "document.querySelector('.project-header .progress-bar')" in body
-        assert "header.querySelector('.progress-fill').style.width = data.percent + '%';" in body
-        assert ('`${data.translated + data.reviewed}/${data.total} (${data.percent}%)`'
-                in body)
-        # the header the selectors point at
-        assert '<div class="project-header">' in html
-        assert '<div class="progress-fill" style="width:' in html
+        assert "document.querySelector('[data-step=\"translation\"]')" in body
+        # the header step the selectors point at
+        assert 'data-step="translation"' in html and '<span class="step-detail">' in html
 
     # The page's controller run in Node with stubbed fetch, DOM and
-    # EventSource: which transitions refresh the header bar
+    # EventSource: which transitions refresh the header step
     HARNESS = r"""
 const scenario = process.argv[1];
 const fetched = [];
-const header = {fill: {style: {width: 'old'}}, text: {textContent: 'old'}};
-const bar = {querySelector: (sel) => sel === '.progress-fill' ? header.fill : header.text};
+const detail = {textContent: 'old'};
+const step = {className: 'old', querySelector: () => detail};
 global.document = {
-    querySelector: (sel) => sel === '.project-header .progress-bar' ? bar : null,
+    querySelector: (sel) => sel === '[data-step="translation"]' ? step : null,
     getElementById: () => ({value: ''}),
 };
 const replies = {
     '/translate/status': {state: scenario.startsWith('status:') ? scenario.slice(7) : 'idle',
                           total: 4, completed: 4, percent: 100},
     '/translate/start': {state: scenario === 'start:completed' ? 'completed' : 'running', total: 4},
-    '/progress': {failed: 1, translated: 2, reviewed: 1, total: 4, percent: 75.0},
+    '/chapters': [{chapter_id: 'ch1', total: 3, translated: 2, reviewed: 0, failed: 1},
+                  {chapter_id: 'ch2', total: 2, translated: 0, reviewed: 1, failed: 0}],
 };
 global.fetch = async (url) => {
     fetched.push(url);
@@ -3996,14 +3984,24 @@ eval(page + '; global.translationController = translationController;');
         await ctrl.fetchStatus();
     } else if (scenario.startsWith('start:')) {
         await ctrl.startTranslation();
+    } else if (scenario === 'dropped') {  // the connection: both handlers run
+        ctrl.state = 'running';
+        ctrl.connectSSE();
+        const delays = [];
+        global.setTimeout = (fn, ms) => { delays.push(ms); };
+        sources[0].listeners.error({});
+        sources[0].onerror();
+        console.log(JSON.stringify(delays));
+        process.exit(0);
     } else {  // event:<name>
         ctrl.connectSSE();
         sources[0].listeners[scenario.slice(6)]({data: JSON.stringify({error: 'x', total_translated: 3})});
     }
     await new Promise(r => setTimeout(r, 10));
-    console.log(JSON.stringify({progress: fetched.filter(u => u.endsWith('/progress')).length,
-                                width: header.fill.style.width, text: header.text.textContent,
-                                failed: ctrl.failedCount}));
+    console.log(JSON.stringify({refreshed: fetched.filter(u => u.endsWith('/chapters')).length,
+                                status: step.className, text: detail.textContent,
+                                failed: ctrl.failedCount(), percent: ctrl.book().percent}));
+    process.exit(0);  // not waiting for a refresh still due
 })();
 """
 
@@ -4014,30 +4012,34 @@ eval(page + '; global.translationController = translationController;');
         if node is None:
             pytest.skip('node is not installed')
         html = client.get(f'/project/{PROJECT_NAME}/translation').get_data(as_text=True)
-        start = html.index('<script>\nfunction translationController()') + len('<script>')
+        start = html.index('<script>\nconst PROVIDER_LABELS') + len('<script>')
         script = html[start:html.index('</script>', start)]
         out = subprocess.run([node, '-e', self.HARNESS, scenario], input=script,
                              capture_output=True, text=True, timeout=30)
         assert out.returncode == 0, out.stderr
         return json.loads(out.stdout)
 
-    REFRESHED = {'progress': 1, 'width': '75%', 'text': '3/4 (75%)', 'failed': 1}
+    REFRESHED = {'refreshed': 1, 'status': 'step is-now', 'text': '3 / 5 段', 'failed': 1,
+                 'percent': 60}
 
     @pytest.mark.parametrize('scenario', [
         'status:completed', 'status:failed', 'status:stopped', 'start:completed',
         'event:rate_limit', 'event:auth_error', 'event:backend_error',
         'event:complete', 'event:stopped', 'event:error',
     ])
-    def test_header_bar_refreshed_on_transition(self, client, scenario):
+    def test_header_step_refreshed_on_transition(self, client, scenario):
         assert self._run_page(client, scenario) == self.REFRESHED
 
     @pytest.mark.parametrize('scenario', [
         'status:idle', 'status:running', 'status:paused', 'start:running',
         'event:progress', 'event:segment_complete', 'event:paused',
     ])
-    def test_header_bar_left_alone_otherwise(self, client, scenario):
+    def test_header_step_left_alone_otherwise(self, client, scenario):
         result = self._run_page(client, scenario)
-        assert (result['progress'], result['width'], result['text']) == (0, 'old', 'old')
+        assert (result['refreshed'], result['status'], result['text']) == (0, 'old', 'old')
+
+    def test_dropped_stream_is_opened_again(self, client):
+        assert self._run_page(client, 'dropped') == [3000]
 
     def test_refusal_lists_every_problem(self, client):
         response = client.post(f'/api/projects/{PROJECT_NAME}/segments/ch1_seg0002',
@@ -4141,28 +4143,24 @@ class TestReviewIssues:
         assert all(f'id="seg-{s}"' in html for s in ('ch1_seg0001', 'ch1_seg0002', 'ch1_seg0003'))
         assert f'href="/project/{PROJECT_NAME}/review/chapter/ch1?issues=1"' in html
         html = client.get(f'/project/{PROJECT_NAME}/review').get_data(as_text=True)
-        assert 'id="seg-' not in html  # the index lists chapters only
-        assert '請從左側選擇一個章節開始審閱。' in html
+        assert 'id="seg-ch1_seg0002"' in html  # the index opens a chapter
 
     def test_no_segment_with_issues(self, client):
         html = client.get(f'/project/{PROJECT_NAME}/review?issues=1').get_data(as_text=True)
         assert 'id="seg-' not in html
         assert '沒有有問題的段落。' in html
-        assert '有問題的段落\n            <span class="badge" id="issue-count">0</span>' in html
+        assert '<span class="link-count is-zero" id="issue-count">0</span>' in html
 
     def test_badge_and_details(self, client, project_with_translations):
         self._issues(project_with_translations, ('glossary', 'failed'))
         html = client.get(f'/project/{PROJECT_NAME}/review/chapter/ch1').get_data(as_text=True)
-        assert '有問題的段落\n            <span class="badge" id="issue-count">2</span>' in html
-        assert html.count('<span class="issue-badge">1 個問題</span>') == 2
-        assert html.count('<span class="issue-badge" hidden>0 個問題</span>') == 1
+        assert '<span class="link-count" id="issue-count">2</span>' in html
+        assert html.count('<ul class="segment-issues">') == 2
+        assert html.count('<ul class="segment-issues" hidden>') == 1
         assert '<li class="issue-glossary"><span class="issue-kind">術語</span>GLOSSDETAIL</li>' \
             in html
         assert '<li class="issue-structure"><span class="issue-kind">結構</span>FAILDETAIL</li>' \
             in html
-        # the script shows what a save, an approval, a re-translation (also a
-        # failed one) or a refused save returns (TestReviewPageScript runs it)
-        assert html.count('showIssues(segId, data);') == 5
         from src.web.blueprints.review import ISSUE_KINDS
         assert ISSUE_KINDS == {'structure': '結構', 'quality': '品質', 'glossary': '術語',
                                'backend': '模型回覆'}
@@ -4302,133 +4300,9 @@ class TestIssueCount:
         assert [i.code for i in seg.issues] == ['refusal']
 
 
-class TestReviewPageScript:
-    """Item 9: the review page's script run in Node with a small DOM stub."""
-
-    HARNESS = r"""
-const [scenario, payload] = [process.argv[1], JSON.parse(process.argv[2])];
-class Node_ {
-    constructor(tag) { this.tag = tag; this.children = []; this.attrs = {}; this.hidden = false;
-                       this.textContent = ''; this.className = ''; this.title = ''; }
-    append(...items) { for (const i of items) this.children.push(i); }
-    replaceChildren(...items) { this.children = items; }
-    removeAttribute(name) { if (name === 'title') this.title = null; }
-    querySelector(sel) { return this.parts[sel]; }
-}
-const seg = new Node_('div');
-seg.parts = {'.issue-badge': new Node_('span'), '.segment-issues': new Node_('ul'),
-             '.segment-status': new Node_('span'), '.btn-retranslate': new Node_('button'),
-             '.glossary-notice': new Node_('p')};
-seg.parts['.glossary-notice'].hidden = scenario.endsWith('-notice-shown');
-seg.parts['.segment-status'].title = 'OLD';
-const textarea = new Node_('textarea');
-textarea.value = 'KEPT';
-seg.parts['textarea[data-id="s1"]'] = textarea;
-const count = new Node_('span');
-count.textContent = '7';
-const alerts = [];
-global.alert = (m) => alerts.push(m);
-global.document = {
-    getElementById: (id) => id === 'issue-count' ? count : id === 'seg-s1' ? seg : null,
-    createElement: (tag) => new Node_(tag),
-    querySelector: (sel) => sel === 'textarea[data-id="s1"]' ? textarea : null,
-    querySelectorAll: () => [],
-};
-global.fetch = async () => ({ok: scenario !== 'retranslate-failed', status: 500,
-                             json: async () => payload});
-const page = require('fs').readFileSync(0, 'utf8');
-eval(page);
-(async () => {
-    if (scenario.startsWith('show')) showIssues('s1', payload);
-    else if (scenario === 'save') saveSegment('s1');
-    else if (scenario === 'approve') approveSegment('s1');
-    else retranslateSegment('s1');
-    await new Promise(r => setTimeout(r, 10));
-    const show = (n) => typeof n === 'string' ? n : {tag: n.tag, className: n.className,
-        text: n.textContent, children: n.children.map(show)};
-    const p = seg.parts;
-    console.log(JSON.stringify({
-        count: String(count.textContent), badge: p['.issue-badge'].textContent,
-        badgeHidden: p['.issue-badge'].hidden, listHidden: p['.segment-issues'].hidden,
-        items: p['.segment-issues'].children.map(show), title: p['.segment-status'].title,
-        status: p['.segment-status'].textContent, text: textarea.value, alerts,
-        notice: !p['.glossary-notice'].hidden}));
-})();
-"""
-
-    def _run(self, client, scenario, payload):
-        import shutil
-        import subprocess
-        node = shutil.which('node')
-        if node is None:
-            pytest.skip('node is not installed')
-        html = client.get(f'/project/{PROJECT_NAME}/review/chapter/ch1').get_data(as_text=True)
-        start = html.index("<script>\nconst projectName") + len('<script>')
-        script = html[start:html.index('</script>', start)]
-        out = subprocess.run([node, '-e', self.HARNESS, scenario, json.dumps(payload)],
-                             input=script, capture_output=True, text=True, timeout=30)
-        assert out.returncode == 0, out.stderr
-        return json.loads(out.stdout)
-
-    ISSUES = [{'kind': 'glossary', 'code': 'term_not_applied', 'blocking': False,
-               'detail': '術語「a」未譯為「<b>甲</b>」'},
-              {'kind': 'other-kind', 'code': 'x', 'blocking': False, 'detail': 'D2'}]
-
-    def test_show_issues(self, client):
-        result = self._run(client, 'show', {'issues': self.ISSUES, 'issue_count': 3})
-        assert result['count'] == '3'
-        assert (result['badge'], result['badgeHidden'], result['listHidden']) == \
-            ('2 個問題', False, False)
-        # the detail is text, never markup; an unknown kind shows its key
-        assert result['items'] == [
-            {'tag': 'li', 'className': 'issue-glossary', 'text': '', 'children': [
-                {'tag': 'span', 'className': 'issue-kind', 'text': '術語', 'children': []},
-                '術語「a」未譯為「<b>甲</b>」']},
-            {'tag': 'li', 'className': 'issue-other-kind', 'text': '', 'children': [
-                {'tag': 'span', 'className': 'issue-kind', 'text': 'other-kind', 'children': []},
-                'D2']}]
-        assert result['title'] == '術語「a」未譯為「<b>甲</b>」; D2'
-
-    def test_no_issues_hides_and_clears(self, client):
-        result = self._run(client, 'show', {'issues': [], 'issue_count': 0})
-        assert (result['count'], result['badge'], result['badgeHidden'], result['listHidden'],
-                result['items'], result['title']) == ('0', '0 個問題', True, True, [], None)
-
-    def test_absent_issues_change_nothing(self, client):
-        result = self._run(client, 'show', {'error': 'x'})
-        assert (result['count'], result['badge'], result['title'], result['items']) == \
-            ('7', '', 'OLD', [])
-
-    def test_save_and_approve_show_the_response(self, client):
-        for scenario in ('save', 'approve'):
-            result = self._run(client, scenario, {'status': 'ok', 'issues': self.ISSUES[:1],
-                                                  'issue_count': 4})
-            assert (result['count'], result['badge']) == ('4', '1 個問題')
-
-    def test_failed_retranslation_shows_issues_and_keeps_text(self, client):
-        result = self._run(client, 'retranslate-failed', {
-            'error': 'ERR', 'issue_count': 1,
-            'issues': [{'kind': 'backend', 'code': 'refusal', 'blocking': True, 'detail': 'NO'}]})
-        assert result['text'] == 'KEPT' and result['alerts'] == ['ERR']
-        assert (result['count'], result['badge'], result['title']) == ('1', '1 個問題', 'NO')
-        assert result['status'] == ''  # the status text is left as it was
-
-
-class TestReviewPageGlossaryNotice(TestReviewPageScript):
-    """Round 2, item 9: the page says when the glossary could not be read."""
-
-    def test_notice_shown_and_hidden(self, client):
-        assert self._run(client, 'show', {'issues': [], 'glossary_unavailable': True})['notice']
-        # a later answer with the glossary read hides it again
-        assert not self._run(client, 'show-notice-shown', {'issues': []})['notice']
-        assert not self._run(client, 'show', {'error': 'x'})['notice']
-
-    def test_save_approve_retranslate_show_it(self, client):
-        for scenario in ('save', 'approve', 'retranslate', 'retranslate-failed'):
-            result = self._run(client, scenario, {'status': 'ok', 'issues': [],
-                                                  'translated_text': 'T', 'error': 'E',
-                                                  'glossary_unavailable': True})
-            assert result['notice'], scenario
+class TestReviewPageGlossaryNotice:
+    """Round 2, item 9: the page says when the glossary could not be read
+    (the script: tests/test_web_pages.py)."""
 
     def test_notice_in_the_page(self, client):
         html = client.get(f'/project/{PROJECT_NAME}/review/chapter/ch1').get_data(as_text=True)

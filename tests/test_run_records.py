@@ -166,13 +166,13 @@ def test_error_outcome(error, outcome):
 
 
 def test_backends_raise_call_timeout_on_timeout():
-    """Both process and SDK backends' timeouts are CallTimeoutError (a
-    TransientError, retried as before)."""
+    """Both backends' timeouts are CallTimeoutError (a TransientError,
+    retried like one)."""
     import inspect
-    from src.llm import cli, copilot_sdk
+    from src.llm import claude_sdk, copilot_sdk
     assert issubclass(CallTimeoutError, TransientError)
-    assert 'raise CallTimeoutError(' in inspect.getsource(cli.CLIBackend.complete)
-    assert inspect.getsource(copilot_sdk.CopilotSDK.complete).count('raise CallTimeoutError(') == 2
+    assert 'raise CallTimeoutError(' in inspect.getsource(claude_sdk.ClaudeSDK.complete)
+    assert inspect.getsource(copilot_sdk.CopilotSDK.complete).count('raise CallTimeoutError(') == 3
     assert isinstance(copilot_sdk._error(TimeoutError('slow'), []), CallTimeoutError)
 
 
@@ -195,6 +195,7 @@ class TestCallRecords:
         assert (c['kind'], c['attempt'], c['outcome'], c['segment']) == ('request', 1, 'accepted', 's1')
         assert (c['backend'], c['model'], c['effort'], c['timeout']) == ('fake', 'fake-model', 'low', 60)
         assert (c['tokens_in'], c['tokens_out']) == (120, 30)
+        assert 'cache_read' not in c and 'cache_write' not in c  # not reported
         assert c['chars_out'] == len('<p k="1">你好。</p>') and c['chars_in'] > 0
         assert c['seconds'] >= 0 and 'issues' not in c
 
@@ -509,6 +510,34 @@ class TestSummary:
         assert (r1['translated'], r1['failed'], r1['calls'], r1['workers']) == (2, 1, 4, 2)
         assert r2['state'] == 'unfinished' and r2['end'] is None and r1['error'] is None
 
+    def test_cache(self):
+        calls = [_call('s1', 1, tokens_in=100, tokens_out=1, cache_read=0, cache_write=90),
+                 _call('s2', 1, tokens_in=100, tokens_out=1, cache_read=70, cache_write=20),
+                 _call('s3', 1, tokens_in=50, tokens_out=1),  # a record before 2.7.0
+                 _call('s4', 1, model='m2', tokens_in=50, tokens_out=1),
+                 _call('s5', 1, model='m3', tokens_in=50, tokens_out=1, cache_read=0)]
+        s = summarize(calls)
+        m1, m2, m3 = s['models']
+        parts = ('tokens_in', 'cache_read', 'cache_write', 'uncached', 'calls_with_cache')
+        assert [m1[k] for k in parts] == [250, 70, 110, 20, 2]
+        assert [m2[k] for k in parts] == [50, None, None, None, 0]
+        assert [m3[k] for k in parts] == [50, 0, None, 50, 1]
+        text = [x.strip() for x in text_report({**s, 'exists': True}) if '快取' in x]
+        assert text == ['輸入的快取：讀到 70，寫入 110，一般 20（2 次呼叫有回報）',
+                        '輸入的快取：沒有紀錄',
+                        '輸入的快取：讀到 0，寫入 未回報，一般 50（1 次呼叫有回報）']
+
+    def test_cache_reaches_the_record_not_the_project_file(self, tmp_path):
+        path = _make_project(tmp_path, n=1)
+        with use_fake_backend(FakeBackend([_reply('<p k="1">好</p>', Usage(9, 2, 0, 7))])):
+            result = CliRunner().invoke(translate.cli, ['start', '-p', path])
+        assert result.exit_code == 0, result.output
+        [c] = _of(_records(path), 'call')
+        assert (c['tokens_in'], c['cache_read'], c['cache_write']) == (9, 0, 7)
+        with open(os.path.join(path, 'project.json'), encoding='utf-8') as f:
+            [seg] = json.load(f)['segments']
+        assert seg['usage'] == {'input_tokens': 9, 'output_tokens': 2}
+
     def test_filters(self):
         assert [r['run'] for r in summarize(SAMPLE, run='r2')['runs']] == ['r2']
         assert summarize(SAMPLE, since='2026-01-15T00:00:00.000Z')['records'] == 1
@@ -539,7 +568,7 @@ class TestSummary:
     def test_text_report(self):
         text = '\n'.join(text_report({**summarize(SAMPLE, skipped=1), 'exists': True}))
         assert '略過 1 行' in text and 'b / m1 / low' in text and 'tag_count 1' in text
-        assert '中位數 4.0 秒' in text and 'p90 6.0 秒' in text and '逾時 1 次' in text and '後端未回報' in text
+        assert '中位數 4.0 秒' in text and 'p90 6.0 秒' in text and '逾時 1 次' in text and '供應商未回報' in text
         assert '未結束' in text
 
 
@@ -606,9 +635,9 @@ class TestStatsWeb:
         assert page.status_code == 200
         html = page.get_data(as_text=True)
         assert 'statsController' in html and f'/api/projects/{PROJECT}/stats' in html
-        assert f'href="/project/{PROJECT}/stats"' in html  # the tab
-        assert client.get(f'/project/{PROJECT}/overview').get_data(as_text=True).count(
-            f'/project/{PROJECT}/stats') == 1
+        assert f'href="/project/{PROJECT}/stats"' in html  # the link of the header
+        assert client.get(f'/project/{PROJECT}/translation').get_data(as_text=True).count(
+            f'href="/project/{PROJECT}/stats"') == 1
         assert client.get('/project/none/stats').status_code == 404
         empty = client.get(f'/api/projects/{PROJECT}/stats').get_json()
         assert empty['exists'] is False and empty['records'] == 0
@@ -836,6 +865,10 @@ RICH_SUMMARY = {'records': 12,
              'tokens_in': None,
              'tokens_out': None,
              'calls_with_tokens': 0,
+             'cache_read': None,
+             'cache_write': None,
+             'uncached': None,
+             'calls_with_cache': 0,
              'segments': 1,
              'first_attempt': 0,
              'more_calls': 0,
@@ -858,6 +891,10 @@ RICH_SUMMARY = {'records': 12,
              'tokens_in': 0,
              'tokens_out': 7,
              'calls_with_tokens': 1,
+             'cache_read': None,
+             'cache_write': None,
+             'uncached': None,
+             'calls_with_cache': 0,
              'segments': 1,
              'first_attempt': 0,
              'more_calls': 1,
@@ -893,18 +930,19 @@ RICH_SUMMARY = {'records': 12,
 
 RICH_TEXT = ('事件紀錄：12 筆\n'
  '\n'
- '依後端／模型／推理強度：\n'
+ '依供應商／模型／推理強度：\n'
  '  翻譯：? / m3 / -\n'
  '    模型呼叫 0 次：無\n'
  '    段落 1：首次即通過 0（0.0%），需多次呼叫 0（0.0%；其中分割 0），最終失敗 1（100.0%）\n'
  '    回覆耗時（0 次有回覆的呼叫）：中位數 -，p90 -\n'
- '    tokens：後端未回報\n'
+ '    tokens：供應商未回報\n'
  '  翻譯：b / m1 / low\n'
  '    模型呼叫 3 次：accepted 2、rejected 1\n'
  '    段落 1：首次即通過 0（0.0%），需多次呼叫 1（100.0%；其中分割 1），最終失敗 0（0.0%）\n'
  '    回覆被退回的原因：tag_count 1\n'
  '    回覆耗時（2 次有回覆的呼叫）：中位數 2.0 秒，p90 4.0 秒\n'
  '    tokens：輸入 0，輸出 7（1 次呼叫有回報）\n'
+ '    輸入的快取：沒有紀錄\n'
  '\n'
  '問題代碼（依次數）：\n'
  '  回覆被退回：tag_count 1\n'
@@ -1144,8 +1182,8 @@ class TestCheapKills:
         assert c['seconds'] == 1.235 and c['warnings'] == ['length_ratio']
         assert 'issues' not in c and 'effort' not in c
         from src.core.project import CallSettings
-        assert events.settings_fields(CallSettings('copilot-sdk', 'mx', 'high', 60)) == {
-            'backend': 'copilot-sdk', 'model': 'mx', 'effort': 'high', 'timeout': 60}
+        assert events.settings_fields(CallSettings('copilot', 'mx', 'high', 60)) == {
+            'backend': 'copilot', 'model': 'mx', 'effort': 'high', 'timeout': 60}
 
     def test_read_records_field_checks(self, tmp_path):
         path = events_path(str(tmp_path))

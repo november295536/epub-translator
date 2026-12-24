@@ -1,0 +1,7 @@
+# PDF → EPUB stage (translate.py pdf2epub). Not needed to translate EPUBs.
+# Docling reads the PDF (layout, OCR; pulls in torch, about 1 GB);
+# PyMuPDF renders page images and reads the text layer.
+docling>=2.159,<3
+pymupdf>=1.24
+# macOS Vision OCR engine for Docling
+ocrmac>=1.0; sys_platform == "darwin"

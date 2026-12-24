@@ -182,24 +182,30 @@ class RunEvents:
              timeout: float, seconds: float, outcome: str, segment: str | None = None,
              attempt: int | None = None, usage=None, issues: list | None = None,
              warnings: list | None = None, error: BaseException | None = None,
-             chars_in: int | None = None, chars_out: int | None = None) -> bool:
+             chars_in: int | None = None, chars_out: int | None = None,
+             images: list | None = None) -> bool:
         """One model call. `issues`: the blocking issue codes of a rejected
         reply; `warnings`: the warning codes of an accepted one; `error`:
-        only its class name is recorded."""
+        only its class name is recorded; `images`: the request's images,
+        recorded by count and total bytes only (left out when none)."""
         return self.emit(
             'call', kind=kind, segment=segment, attempt=attempt, backend=backend,
             model=model, effort=effort, timeout=timeout, seconds=round(seconds, 3),
             tokens_in=None if usage is None else usage.input_tokens,
             tokens_out=None if usage is None else usage.output_tokens,
+            # Parts of tokens_in; left out when the provider did not report them
+            cache_read=None if usage is None else usage.cache_read,
+            cache_write=None if usage is None else usage.cache_write,
             outcome=outcome, issues=issues or None, warnings=warnings or None,
             error=None if error is None else type(error).__name__,
-            chars_in=chars_in, chars_out=chars_out)
+            chars_in=chars_in, chars_out=chars_out,
+            images=len(images) if images else None,
+            image_bytes=sum(len(i.data) for i in images) if images else None)
 
 
 def settings_fields(settings) -> dict:
     """The run_start fields of a project's CallSettings."""
-    import src.llm as llm
-    return {'backend': settings.backend or llm.default_backend().name,
+    return {'backend': settings.provider,
             'model': settings.model, 'effort': settings.effort,
             'timeout': settings.timeout}
 

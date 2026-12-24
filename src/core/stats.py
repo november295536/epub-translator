@@ -10,6 +10,7 @@ import os
 from collections import Counter
 
 from src.core.events import EVENTS_VERSION, events_path
+from src.llm import provider_name
 
 # Outcomes of a call that returned a reply: the only ones whose duration
 # says how fast a model answers (not a pause's cancel, a quick error, a timeout)
@@ -37,12 +38,14 @@ def parse_since(text: str) -> str:
 _TEXT_FIELDS = frozenset({'ts', 'run', 'source', 'event', 'mode', 'backend', 'model', 'effort',
                           'kind', 'segment', 'outcome', 'error', 'result', 'reason', 'state'})
 _NUMBER_FIELDS = frozenset({'v', 'workers', 'segments', 'timeout', 'attempt', 'seconds',
-                            'tokens_in', 'tokens_out', 'chars_in', 'chars_out', 'calls',
+                            'tokens_in', 'tokens_out', 'cache_read', 'cache_write', 'chars_in', 'chars_out', 'calls',
                             'translated', 'failed', 'dropped', 'completed', 'resume_in',
                             'terms', 'added'})
+# Counts of a call's images: integers (images at least 1 when present)
+_IMAGE_FIELDS = {'images': 1, 'image_bytes': 0}  # field -> least value
 _FLAG_FIELDS = frozenset({'split'})
 _CODE_LIST_FIELDS = frozenset({'issues', 'warnings'})
-FIELDS = _TEXT_FIELDS | _NUMBER_FIELDS | _FLAG_FIELDS | _CODE_LIST_FIELDS
+FIELDS = _TEXT_FIELDS | _NUMBER_FIELDS | _FLAG_FIELDS | _CODE_LIST_FIELDS | set(_IMAGE_FIELDS)
 
 
 def shape_problem(record) -> str | None:
@@ -65,6 +68,9 @@ def shape_problem(record) -> str | None:
             ok = isinstance(value, (int, float)) and not isinstance(value, bool)
         elif key in _FLAG_FIELDS:
             ok = isinstance(value, bool)
+        elif key in _IMAGE_FIELDS:
+            ok = (isinstance(value, int) and not isinstance(value, bool)
+                  and value >= _IMAGE_FIELDS[key])
         elif key in _CODE_LIST_FIELDS:
             ok = isinstance(value, list) and all(isinstance(c, str) for c in value)
         else:
@@ -76,7 +82,8 @@ def shape_problem(record) -> str | None:
 
 def read_records(path: str) -> tuple[list[dict], int]:
     """The records of an event file and the number of lines skipped (not
-    JSON, or shape_problem). ([], 0) when the file does not exist."""
+    JSON, or shape_problem). ([], 0) when the file does not exist. An old
+    provider name (before 2.5.0) reads as today's."""
     records, skipped = [], 0
     try:
         f = open(path, 'rb')
@@ -94,6 +101,8 @@ def read_records(path: str) -> tuple[list[dict], int]:
             if shape_problem(record) is not None:
                 skipped += 1
                 continue
+            if 'backend' in record:
+                record['backend'] = provider_name(record['backend'])
             records.append(record)
     return records, skipped
 
@@ -150,7 +159,9 @@ def summarize(records: list[dict], skipped: int = 0, since: str | None = None,
     and backend/model/effort: model calls, their outcomes, issue codes of
     rejected replies, duration median and p90 (nearest rank, over the calls
     that returned a reply: `seconds_calls`), timeouts, tokens in/out (the calls
-    that report them); the segments that ended there (the model of their
+    that report them) and, over the calls that report the prompt cache
+    (`calls_with_cache`; records before 2.7.0 have none), the parts of their
+    input: `cache_read`, `cache_write`, `uncached`; the segments that ended there (the model of their
     last call): translated with one call, translated with more (retries,
     transient retries, a split; `split` counts those split), failed. Per run: source, start, end, duration, segments
     translated/failed/dropped, pauses, calls, end state; a run whose run_start
@@ -167,6 +178,7 @@ def summarize(records: list[dict], skipped: int = 0, since: str | None = None,
             'effort': None if key[3] == '-' else key[3],
             'calls': 0, 'outcomes': Counter(), 'issues': Counter(), 'seconds': [],
             'tokens_in': 0, 'tokens_out': 0, 'calls_with_tokens': 0, 'timeouts': 0,
+            'cache_read': None, 'cache_write': None, 'uncached': None, 'calls_with_cache': 0,
             'segments': 0, 'first_attempt': 0, 'more_calls': 0, 'split': 0, 'failed': 0,
         })
 
@@ -215,6 +227,13 @@ def summarize(records: list[dict], skipped: int = 0, since: str | None = None,
                 g['calls_with_tokens'] += 1
                 g['tokens_in'] += tokens_in or 0
                 g['tokens_out'] += tokens_out or 0
+            cache = {k: _number(r.get(k)) for k in ('cache_read', 'cache_write')}
+            if tokens_in is not None and any(v is not None for v in cache.values()):
+                g['calls_with_cache'] += 1
+                cache['uncached'] = max(0, tokens_in - sum(v or 0 for v in cache.values()))
+                for field, value in cache.items():
+                    if value is not None:  # a part no call reported stays None
+                        g[field] = (g[field] or 0) + value
             if r.get('segment') is not None:
                 last_call[(r['run'], r['segment'])] = key
         elif event == 'segment':
@@ -322,6 +341,14 @@ def _codes(counts: dict) -> str:
     return '、'.join(f'{code} {n}' for code, n in counts.items()) or '無'
 
 
+def _cache(g: dict) -> str:
+    """How the input of a group's calls divides by the prompt cache."""
+    if not g['calls_with_cache']:
+        return '沒有紀錄'
+    read, write = ('未回報' if g[k] is None else g[k] for k in ('cache_read', 'cache_write'))
+    return f'讀到 {read}，寫入 {write}，一般 {g["uncached"]}（{g["calls_with_cache"]} 次呼叫有回報）'
+
+
 # A run whose run_start is not in the selection (it began before --since)
 START_UNKNOWN = '（開始不在所選紀錄中）'
 
@@ -347,7 +374,7 @@ def text_report(stats: dict) -> list[str]:
              + (f'（略過 {stats["skipped_lines"]} 行無法解析的紀錄）'
                 if stats['skipped_lines'] else '')]
     lines.append('')
-    lines.append('依後端／模型／推理強度：')
+    lines.append('依供應商／模型／推理強度：')
     for g in stats['models']:
         lines.append(f'  {WORK_TEXT.get(g["work"], g["work"])}：'
                      f'{g["backend"]} / {g["model"]} / {g["effort"] or "-"}')
@@ -364,10 +391,11 @@ def text_report(stats: dict) -> list[str]:
                      f'{_secs(g["seconds_median"])}，p90 {_secs(g["seconds_p90"])}'
                      + (f'；逾時 {g["timeouts"]} 次' if g['timeouts'] else ''))
         if g['tokens_in'] is None:
-            lines.append('    tokens：後端未回報')
+            lines.append('    tokens：供應商未回報')
         else:
             lines.append(f'    tokens：輸入 {g["tokens_in"]}，輸出 {g["tokens_out"]}'
                          f'（{g["calls_with_tokens"]} 次呼叫有回報）')
+            lines.append(f'    輸入的快取：{_cache(g)}')
     lines.append('')
     lines.append('問題代碼（依次數）：')
     lines.append(f'  回覆被退回：{_codes(stats["rejected_issues"])}')

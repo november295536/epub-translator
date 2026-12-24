@@ -18,6 +18,7 @@ from src.core.translator import (
     TranslationOutcome, UnexpectedStreak, record_failure_log, translate_segment,
 )
 from src.glossary.glossary_manager import GlossaryManager
+from src.pdf import project as pdf_project
 
 logger = logging.getLogger(__name__)
 
@@ -117,6 +118,7 @@ class TranslationResult:
     segment_id: str
     outcome: TranslationOutcome | None  # None: skipped, edited since queued
     revision: int  # segment revision when the segment was queued
+    provider: str = ''  # that translated it
 
 
 @dataclass
@@ -328,6 +330,11 @@ class TaskManager:
                 raise FileNotFoundError('專案不存在')
             lock.acquire()  # raises ProjectLockedError
             try:
+                # A PDF project whose conversion changed after generate: its
+                # project.json is the old book
+                refused = pdf_project.translation_refused(project_dir)
+                if refused:
+                    raise ValueError(refused)
                 pm = ProjectManager(project_dir)
                 pm.load()
 
@@ -785,6 +792,7 @@ class TaskManager:
         task.progress.put({'event': 'segment_complete', 'data': {
             'segment_id': res.segment_id,
             'translated_text': outcome.text[:200],
+            'provider': res.provider,
             'model': outcome.model,
         }})
         return True
@@ -917,7 +925,8 @@ class TaskManager:
                                                 translations=translations, mutex=pm.mutex,
                                                 brief=brief)
                     task.result_queue.put(TranslationResult(
-                        segment_id=seg.segment_id, outcome=outcome, revision=revision))
+                        segment_id=seg.segment_id, outcome=outcome, revision=revision,
+                        provider=current.provider))
 
                 except CancelledError:
                     # Stopped or paused while in flight: the process is

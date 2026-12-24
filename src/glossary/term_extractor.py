@@ -1,4 +1,4 @@
-"""Term extractor - uses Claude CLI to extract technical terms from text."""
+"""Term extractor - uses the project's model provider to extract technical terms from text."""
 
 from __future__ import annotations
 
@@ -232,12 +232,12 @@ class TermExtractor:
                 response = self.backend.complete(request, threading.Event())
             except BaseException as e:
                 self._record(kind, started, events.error_outcome(e), error=e,
-                             chars_in=len(prompt))
+                             chars_in=len(prompt), images=request.images)
                 raise
             # Recorded once its reply is parsed (_parsed)
             self._pending = (kind, time.monotonic() - started, {
                 'usage': response.usage, 'chars_in': len(prompt),
-                'chars_out': len(response.text),
+                'chars_out': len(response.text), 'images': request.images,
                 'truncated': response.stop_reason == 'truncated'})
             return response.text
         except (AuthError, RateLimitError, BackendUnavailableError) as e:

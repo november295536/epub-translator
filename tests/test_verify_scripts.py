@@ -2735,7 +2735,7 @@ class TestReviewSurvivors:
         review._glossary('/p')
         assert paths == [os.path.join('/p', 'glossary.json')]
 
-    def test_review_tab_active(self, tmp_path):
+    def test_review_step_current(self, tmp_path):
         from src.core.project import ProjectManager
         from src.core.segmenter import Segment
         from src.web.server import create_app
@@ -2746,7 +2746,8 @@ class TestReviewSurvivors:
         for url in ('/project/demo/review', '/project/demo/review/chapter/c',
                     '/project/demo/review?issues=1'):
             html = client.get(url).get_data(as_text=True)
-            assert 'class="tab active">審閱</a>' in ' '.join(html.split())
+            assert html.count('aria-current="step"') == 1
+            assert 'data-step="review" href="/project/demo/review" aria-current="step"' in html
 
 
 # --- Phase 5 review round 1 -------------------------------------------------------
@@ -3498,10 +3499,9 @@ class TestSegmentationCheckRound2:
         assert segmentation_check.without_body(ex, []) == 0
 
 
-# --- Phase 7: throughput and CLI overhead measurements ----------------------------
+# --- Phase 7: throughput measurement -----------------------------------------------
 
 throughput = _load('phase7_throughput')
-overhead = _load('phase7_cli_overhead')
 
 
 def _invented_projects(projects_dir, n=4):
@@ -3565,7 +3565,7 @@ class TestThroughputScript:
         # its own copy is gone (not "no such directory at all": another run may have one)
         assert len(made) == 1 and not os.path.exists(made[0])
         from src.llm import default_backend
-        assert default_backend().name == 'claude-cli'  # replaced names restored
+        assert default_backend().name == 'claude'  # replaced names restored
 
     def test_named_without_anonymize_and_backend_option(self, tmp_path, capsys, monkeypatch):
         import src.llm as llm
@@ -3574,10 +3574,10 @@ class TestThroughputScript:
         projects = tmp_path / 'projects'
         _invented_projects(str(projects))
         fake = FakeBackend(responder=lambda r: like(r, '譯'))
-        monkeypatch.setitem(llm.BACKENDS, 'copilot-cli', lambda: fake)
+        monkeypatch.setitem(llm.BACKENDS, 'copilot', lambda: fake)
         code = throughput.main(['--projects-dir', str(projects), '--project-index', '1',
                                 '--segments', '2', '--model', 'fake-model',
-                                '--backend', 'copilot-cli'])
+                                '--backend', 'copilot'])
         out = capsys.readouterr().out
         assert code == 0, out
         assert out.startswith('a: segments 2  ')
@@ -3617,193 +3617,6 @@ class TestThroughputScript:
                  'd': [(1, 'p', 1.0), (1, 'p', 1.0)]}
         assert throughput.segment_stats(calls, ['a', 'b', 'c', 'd', 'e']) == \
             {'retried': 3, 'split': 1}
-
-
-class TestCliOverheadScript:
-
-    def _fake_run(self, config_dir, payload, returncode=0, write_transcript=True):
-        seen = []
-
-        def run(cmd, **kwargs):
-            seen.append((cmd, kwargs))
-            if write_transcript and '--no-session-persistence' not in cmd:
-                folder = overhead.transcript_dir(kwargs['cwd'])
-                os.makedirs(folder, exist_ok=True)
-                with open(os.path.join(folder, f'{len(seen)}.jsonl'), 'w') as f:
-                    f.write('{}')
-            from src.llm.cli import ProcessResult
-            return ProcessResult(returncode, json.dumps(payload), '')
-        return run, seen
-
-    PAYLOAD = {'result': 'x', 'is_error': False, 'duration_api_ms': 1500, 'total_cost_usd': 0.0003,
-               'usage': {'input_tokens': 10, 'cache_creation_input_tokens': 20,
-                         'cache_read_input_tokens': 300, 'output_tokens': 40}}
-
-    def test_run(self, tmp_path, monkeypatch, capsys):
-        monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path / 'config'))
-        monkeypatch.setenv('CLAUDECODE', '1')
-        run, seen = self._fake_run(tmp_path, self.PAYLOAD)
-        monkeypatch.setattr(overhead, 'run_process', run)
-        code = overhead.main(['--repetitions', '2', '--raw', '--only', 'base', 'all'])
-        out = capsys.readouterr().out
-        assert code == 0
-        assert len(seen) == 4
-        base_cmd = seen[0][0]
-        assert base_cmd[:2] == ['claude', '-p'] and base_cmd[3:] == [
-            '--model', 'haiku', '--output-format', 'json']
-        assert seen[1][0][7:] == ['--system-prompt', overhead.SYSTEM_PROMPT, '--tools', '',
-                                  '--strict-mcp-config', '--setting-sources', '',
-                                  '--no-session-persistence']
-        assert 'CLAUDECODE' not in seen[0][1]['env']
-        assert seen[0][1]['timeout'] == 120
-        assert 'robot' in base_cmd[2] and '術語表（' in base_cmd[2]  # the engine's prompt
-        assert 'in      330  cache_read      300  out    40  cost $0.00030' in out
-        assert 'api   1.50 s' in out
-        assert 'transcripts 2/2' in out.splitlines()[-2]
-        assert 'transcripts 0/2' in out.splitlines()[-1]
-        assert '  1 base ' in out and 'transcript 1' in out
-
-    def test_failed_calls(self, tmp_path, monkeypatch, capsys):
-        monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path / 'config'))
-        run, _ = self._fake_run(tmp_path, {'is_error': True}, write_transcript=False)
-        monkeypatch.setattr(overhead, 'run_process', run)
-        assert overhead.main(['--repetitions', '1', '--only', 'base', '--raw']) == 1
-        out = capsys.readouterr().out
-        assert 'FAILED no usage in the output' in out and 'n=1 failed=1' in out
-
-        def broken(cmd, **kwargs):
-            raise OSError('x')
-
-        monkeypatch.setattr(overhead, 'run_process', broken)
-        assert overhead.one_call([], 'p', 'haiku', 5)['error'] == 'OSError'
-
-        from src.llm.cli import ProcessResult
-        monkeypatch.setattr(overhead, 'run_process', lambda cmd, **kw: ProcessResult(1, 'no', ''))
-        assert overhead.one_call([], 'p', 'haiku', 5)['error'] == 'exit 1'
-
-    def test_transcript_dir(self, monkeypatch, tmp_path):
-        monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path))
-        assert overhead.transcript_dir('/a/b.c') == os.path.join(str(tmp_path), 'projects',
-                                                                 '-a-b-c')
-        monkeypatch.delenv('CLAUDE_CONFIG_DIR')
-        assert overhead.transcript_dir('/x').startswith(os.path.expanduser('~/.claude'))
-        assert overhead.transcripts(str(tmp_path / 'missing')) == set()
-
-
-class TestCliOverheadScriptSurvivors:
-    """Mutation survivors of the overhead script (Phase 7 run 1)."""
-
-    PAYLOAD = TestCliOverheadScript.PAYLOAD
-
-    def _clock(self, monkeypatch, *times):
-        ticks = iter(times)
-        # the script's own `time`: the process-wide clock stays real for other threads
-        monkeypatch.setattr(overhead, 'time', SimpleNamespace(monotonic=lambda: next(ticks)))
-
-    def test_call_values(self, monkeypatch):
-        from src.llm.cli import ProcessResult
-        monkeypatch.setattr(overhead, 'run_process',
-                            lambda cmd, **kw: ProcessResult(0, json.dumps(self.PAYLOAD), ''))
-        self._clock(monkeypatch, 10.0, 12.5)
-        assert overhead._call([], 'p', 'haiku', 5) == {
-            'ok': True, 'wall': 2.5, 'api': 1.5, 'in': 330, 'cache_read': 300, 'out': 40,
-            'cost': 0.0003, 'error': 'is_error'}
-
-    def test_call_failures(self, monkeypatch):
-        from src.llm.cli import ProcessResult
-        results = iter([ProcessResult(3, '', ''), ProcessResult(0, 'not json', ''),
-                        ProcessResult(0, json.dumps({'usage': {}}), ''),
-                        ProcessResult(0, json.dumps(dict(self.PAYLOAD, is_error=True)), '')])
-        monkeypatch.setattr(overhead, 'run_process', lambda cmd, **kw: next(results))
-        self._clock(monkeypatch, 1.0, 3.0, 1.0, 4.0, 1.0, 5.0, 1.0, 6.0)
-        assert overhead._call([], 'p', 'm', 5) == {'ok': False, 'wall': 2.0, 'error': 'exit 3'}
-        assert overhead._call([], 'p', 'm', 5) == {'ok': False, 'wall': 3.0,
-                                                   'error': 'no usage in the output'}
-        assert overhead._call([], 'p', 'm', 5) == {'ok': False, 'wall': 4.0,
-                                                   'error': 'no usage in the output'}
-        assert overhead._call([], 'p', 'm', 5)['ok'] is False
-
-        def broken(cmd, **kwargs):
-            raise OSError('x')
-        monkeypatch.setattr(overhead, 'run_process', broken)
-        self._clock(monkeypatch, 1.0, 1.25)
-        assert overhead._call([], 'p', 'm', 5) == {'ok': False, 'wall': 0.25, 'error': 'OSError'}
-
-    def test_prompt_is_the_engines(self):
-        from src.core import validation
-        from src.core.segmenter import SegmentType
-        from src.core.translator import TranslationEngine
-        from src.llm.fake import FakeBackend
-        expected = TranslationEngine(backend=FakeBackend())._build_prompt(
-            'unused', SegmentType.TEXT, overhead.GLOSSARY, overhead.BEFORE, overhead.AFTER,
-            html=validation.protect(overhead.PARAGRAPH).html)
-        assert overhead.prompt_text() == expected
-
-    def test_summary_counts_failures(self):
-        calls = [{'ok': True, 'wall': 1.0, 'api': 0.5, 'in': 10, 'cache_read': 2, 'out': 3,
-                  'cost': 0.1, 'transcript': True},
-                 {'ok': False, 'wall': 9.0, 'error': 'exit 1', 'transcript': False}]
-        line = overhead.summary_line('base', calls)
-        assert line.startswith('base                     n=2 failed=1  wall   1.00 s')
-        assert line.endswith('transcripts 1/2')
-
-    def test_transcript_dir_keeps_capitals(self, monkeypatch, tmp_path):
-        monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path))
-        assert overhead.transcript_dir('/Ab/C') == os.path.join(str(tmp_path), 'projects', '-Ab-C')
-
-    def test_defaults_help_and_header(self, monkeypatch, capsys):
-        seen = []
-
-        def one_call(flags, prompt, model, timeout):
-            seen.append((model, timeout))
-            return {'ok': False, 'wall': 0.0, 'error': 'x', 'transcript': False}
-
-        monkeypatch.setattr(overhead, 'one_call', one_call)
-        assert overhead.main([]) == 1
-        assert len(seen) == 5 * len(overhead.CONFIGS)
-        assert set(seen) == {('haiku', 120)}
-        out = capsys.readouterr().out
-        assert out.splitlines()[0] == (f'model haiku  repetitions 5  prompt '
-                                       f'{len(overhead.prompt_text())} characters (invented paragraph)')
-        seen.clear()
-        overhead.main(['--timeout', '7.5', '--repetitions', '1', '--only', 'base'])
-        assert seen == [('haiku', 7.5)]
-        with pytest.raises(SystemExit):
-            overhead.main(['--help'])
-        help_text = ' '.join(capsys.readouterr().out.split())
-        for text in ('Phase 7 measurement: per-call overhead of the Claude CLI with candidate flags.',
-                     '--model MODEL Model alias (default: haiku)',
-                     '--repetitions REPETITIONS Calls per configuration',
-                     '--timeout TIMEOUT Seconds per call', '--raw Also print every call',
-                     '--only [ONLY ...] Run only these configurations (names as printed)'):
-            assert text in help_text
-        assert 'Makes REAL' not in help_text  # the description is the first line only
-
-
-class TestCliOverheadScriptRound1:
-    """Review round 1, item 14: each --raw line is flushed as it is printed."""
-
-    def test_raw_lines_flushed(self, monkeypatch):
-        import io
-
-        class Observed(io.StringIO):
-            def __init__(self):
-                super().__init__()
-                self.flushed_at = []
-
-            def flush(self):
-                self.flushed_at.append(self.getvalue().count('\n'))
-                super().flush()
-
-        stream = Observed()
-        monkeypatch.setattr(sys, 'stdout', stream)
-        monkeypatch.setattr(overhead, 'one_call', lambda *a: {
-            'ok': False, 'wall': 0.0, 'error': 'x', 'transcript': False})
-        overhead.main(['--repetitions', '2', '--only', 'base', '--raw'])
-        lines = stream.getvalue().splitlines()
-        raw = [i + 1 for i, line in enumerate(lines) if line.startswith('  ')]
-        assert raw == [2, 3]
-        assert all(n in stream.flushed_at for n in raw)  # flushed right after each
 
 
 class TestThroughputScriptRound1:
@@ -3887,10 +3700,10 @@ class TestThroughputScriptRound1:
         _invented_projects(str(projects))
         pm = ProjectManager(os.path.join(str(projects), 'b'))
         pm.load()
-        pm.set_model('fake-model', backend='copilot-cli')
+        pm.set_model('fake-model', backend='copilot')
         pm.save()
         fake = FakeBackend(responder=lambda r: like(r, '譯'))
-        monkeypatch.setitem(llm.BACKENDS, 'copilot-cli', lambda: fake)
+        monkeypatch.setitem(llm.BACKENDS, 'copilot', lambda: fake)
         assert throughput.main(self._args(projects)) == 0, capsys.readouterr().out
         assert len(fake.requests) == 2
 
@@ -4080,9 +3893,8 @@ class TestThroughputScriptRound4:
         real_complete = fake.complete
         fake.complete = lambda request, cancel: seen.append(cancel) or real_complete(request, cancel)
         counting = throughput.CountingBackend(fake, recorder)
-        assert (counting.name, counting.capabilities, counting.default_model,
-                counting.auth_hint) == (fake.name, fake.capabilities, fake.default_model,
-                                        fake.auth_hint)
+        assert (counting.name, counting.capabilities, counting.default_model) == (
+            fake.name, fake.capabilities, fake.default_model)
         cancel = threading.Event()
         for text in ('one', 'two'):
             counting.complete(LLMRequest(system='', messages=[Message('user', text)],
@@ -4118,7 +3930,7 @@ class TestThroughputScriptRound4:
         _invented_projects(str(projects))
         pm = ProjectManager(os.path.join(str(projects), 'b'))
         pm.load()
-        pm.set_model('fake-model', backend='copilot-cli')
+        pm.set_model('fake-model', backend='copilot')
         pm.save()
         kwargs = []
         real_mkdtemp = throughput.tempfile.mkdtemp
@@ -4142,7 +3954,7 @@ class TestThroughputScriptRound4:
             return like(request, '譯')
 
         fake = FakeBackend(responder=respond)
-        monkeypatch.setitem(llm.BACKENDS, 'copilot-cli', lambda: fake)
+        monkeypatch.setitem(llm.BACKENDS, 'copilot', lambda: fake)
         handlers = list(logging.getLogger().handlers)
         import translate
         seen_kwargs = []
@@ -4171,8 +3983,8 @@ class TestThroughputScriptRound4:
             raise AuthError('expired')  # the run stops, the segments stay pending
 
         fake = FakeBackend(responder=respond)
-        monkeypatch.setitem(llm.BACKENDS, 'copilot-cli', lambda: fake)
-        assert throughput.main(self._args(projects, '--backend', 'copilot-cli')) == 1
+        monkeypatch.setitem(llm.BACKENDS, 'copilot', lambda: fake)
+        assert throughput.main(self._args(projects, '--backend', 'copilot')) == 1
         assert len(fake.requests) == 1
         assert capsys.readouterr().out.splitlines()[2] == 'status pending 2'
 
@@ -4446,9 +4258,8 @@ class TestExtractionCompareScript:
         from src.llm.fake import FakeBackend
         fake = FakeBackend(['x'])
         counting = extraction.CountingBackend(fake)
-        assert (counting.name, counting.default_model, counting.auth_hint,
-                counting.capabilities) == (fake.name, fake.default_model, fake.auth_hint,
-                                           fake.capabilities)
+        assert (counting.name, counting.default_model, counting.capabilities) == (
+            fake.name, fake.default_model, fake.capabilities)
         assert counting.list_models() == fake.list_models()
         from src.llm import LLMRequest, Message
         import threading
@@ -4662,9 +4473,8 @@ class TestBriefSampleScript:
         import threading
         fake = FakeBackend(['x'])
         counting = brief_sample.CountingBackend(fake)
-        assert (counting.name, counting.default_model, counting.auth_hint,
-                counting.capabilities) == (fake.name, fake.default_model, fake.auth_hint,
-                                           fake.capabilities)
+        assert (counting.name, counting.default_model, counting.capabilities) == (
+            fake.name, fake.default_model, fake.capabilities)
         assert counting.list_models() == fake.list_models()
         request = LLMRequest(system='', messages=[Message('user', 'p')], model='m', timeout=1)
         assert counting.complete(request, threading.Event()).text == 'x'
@@ -4765,7 +4575,7 @@ class TestPhase8ScriptSurvivors:
         _phase8_projects(str(projects), n=10)
         pm = ProjectManager(str(projects / 'a'))
         pm.load()
-        pm.set_model('gpt-6.2-sol', backend='copilot-cli')
+        pm.set_model('gpt-6.2-sol', backend='copilot')
         pm.save()
 
         def respond(request):
@@ -4773,7 +4583,7 @@ class TestPhase8ScriptSurvivors:
             return '[{"term": "Orrin", "translation": "奧林"}]' if module == 'extraction' else like(request, '譯')
 
         fake = FakeBackend(responder=respond)
-        monkeypatch.setitem(llm.BACKENDS, 'copilot-cli', lambda: fake)
+        monkeypatch.setitem(llm.BACKENDS, 'copilot', lambda: fake)
         handlers = list(logging.getLogger().handlers)
         args = (self._extract_args(tmp_path, projects, index='1') if module == 'extraction'
                 else self._brief_args(tmp_path, projects, index='1'))
@@ -4896,7 +4706,7 @@ _STUB = {
     '__init__.py': '',
     'llm/__init__.py': '''
 class _Backend:
-    name, capabilities, default_model, auth_hint = 'stub', None, 'stub-model', ''
+    name, capabilities, default_model = 'stub', None, 'stub-model'
 def backend_for(name):
     return _Backend()
 ''',
@@ -5262,523 +5072,19 @@ class TestPhase8Round3Scripts:
             assert not extraction.usable(bad)
 
 
-# --- Phase 9: Copilot overhead script --------------------------------------------
-
-copilot_overhead = _load('phase9_copilot_overhead')
-
-
-def _copilot_run(segments_for, seen, tokens=(90, 20), code=0):
-    """run_process stand-in: Copilot's JSON output whose system segments
-    are `segments_for(cmd)`."""
-    from src.llm.cli import ProcessResult
-
-    def run(cmd, **kwargs):
-        seen.append((cmd, kwargs))
-        events = [{'type': 'assistant.message', 'data': {'content': '答'}},
-                  {'type': 'session.usage_checkpoint', 'data': {
-                      'accountingSnapshot': {'modelMetrics': {'m': {'usage': {
-                          'inputTokens': tokens[0], 'outputTokens': tokens[1]}}}},
-                      'promptCacheBreakState': [{'models': {'m': {
-                          'system_segments': segments_for(cmd)}}}]}}]
-        return ProcessResult(code, '\n'.join(json.dumps(e) for e in events), '')
-    return run
-
-
-def _segments_as_copilot(cmd):
-    """What the real CLI reports: replaced only with --experimental and the plugin."""
-    from src.llm.copilot_cli import PLUGIN_DIR
-    loaded = '--experimental' in cmd and cmd[cmd.index('--plugin-dir') + 1] == PLUGIN_DIR \
-        if '--plugin-dir' in cmd else False
-    if loaded:
-        return [{'segment': 'agent_replacement', 'hash': 'h', 'tokens': 14}]
-    return [{'segment': f's{i}', 'hash': 'h', 'tokens': 110} for i in range(18)]
-
-
-class TestPhase9CopilotOverheadScript:
-
-    def test_run_passes(self, monkeypatch, capsys):
-        from src.llm.copilot_cli import PLUGIN_DIR, SYSTEM_PROMPT_ENV
-        seen = []
-        monkeypatch.setattr(copilot_overhead, 'run_process', _copilot_run(_segments_as_copilot, seen))
-        assert copilot_overhead.main(['--repetitions', '2', '--raw']) == 0
-        out = capsys.readouterr().out.splitlines()
-        assert len(seen) == 10
-        names = [name for name, _, _ in copilot_overhead.CONFIGS]
-        assert names == ['built-in', 'replaced', 'replaced-long', 'no-experimental',
-                         'wrong-plugin-dir']
-        built_in, replaced, long, no_exp, wrong = (c for c, _ in seen[:5])
-        assert replaced[:2] == ['copilot', '-p'] and replaced[3:] == [
-            '--model', 'claude-haiku-4.5', '--output-format', 'json', '--available-tools',
-            'none', '--no-custom-instructions', '--disable-builtin-mcps', '--no-ask-user',
-            '--no-auto-update', '--experimental', '--plugin-dir', PLUGIN_DIR]
-        assert built_in == replaced[:-3]
-        assert long[3:] == replaced[3:] and len(long[2]) > 4 * len(replaced[2])
-        assert no_exp == replaced[:-3] + ['--no-experimental', '--plugin-dir', PLUGIN_DIR]
-        assert wrong == replaced[:-1] + [PLUGIN_DIR + '-missing']
-        assert 'robot' in replaced[2] and '術語表（' in replaced[2] and 'lantern-59' in long[2]
-        assert all(kw['env'][SYSTEM_PROMPT_ENV] for _, kw in seen)
-        assert all(kw['timeout'] == 120 for _, kw in seen)
-        from src.llm.copilot_cli import CopilotCLI
-        assert all(kw['cwd'] == CopilotCLI().working_directory() for _, kw in seen)
-        assert out[0] == (f'model claude-haiku-4.5  repetitions 2  prompts {len(replaced[2])} '
-                          f'and {len(long[2])} characters (invented paragraphs)')
-        assert out[1] == ('  1 built-in           pass not replaced wall '
-                          + out[1].split('wall ')[1].split(' ')[0]
-                          + ' in 90 out 20 system segments 18 (1980 tokens)')
-        assert '  1 replaced           pass replaced ' in out[2]
-        assert out[2].endswith('system segments 1 (14 tokens)')
-        assert out[-5].startswith('built-in           n=2 passed=2  wall ') and 'nan' not in out[-5]
-        assert out[-5].endswith('in      90  out    20  system segments   18 ( 1980 tokens)')
-        assert out[-4].endswith('system segments    1 (   14 tokens)')
-
-    def test_replacement_missing_fails(self, monkeypatch, capsys):
-        seen = []
-        never = lambda cmd: _segments_as_copilot([])  # noqa: E731 - never replaced
-        monkeypatch.setattr(copilot_overhead, 'run_process', _copilot_run(never, seen))
-        assert copilot_overhead.main(['--repetitions', '1', '--raw', '--only', 'replaced']) == 1
-        out = capsys.readouterr().out
-        assert '  1 replaced           FAIL not replaced ' in out
-        assert 'replaced           n=1 passed=0' in out
-
-    def test_broken_setup_not_detected_fails(self, monkeypatch, capsys):
-        always = lambda cmd: _segments_as_copilot(['--experimental', '--plugin-dir',  # noqa: E731
-                                                   copilot_overhead.copilot_cli.PLUGIN_DIR])
-        monkeypatch.setattr(copilot_overhead, 'run_process', _copilot_run(always, []))
-        assert copilot_overhead.main(['--repetitions', '1', '--raw', '--only',
-                                      'no-experimental']) == 1
-        assert '  1 no-experimental    FAIL replaced ' in capsys.readouterr().out
-
-    def test_failed_calls(self, monkeypatch, capsys):
-        from src.llm.cli import ProcessResult
-
-        def broken(cmd, **kwargs):
-            raise OSError('x')
-
-        monkeypatch.setattr(copilot_overhead, 'run_process', broken)
-        assert copilot_overhead.main(['--repetitions', '1', '--raw', '--only', 'replaced']) == 1
-        out = capsys.readouterr().out
-        assert '  1 replaced           FAIL OSError\n' in out
-        assert 'replaced           n=1 passed=0  wall    nan s  in     nan' in out
-        monkeypatch.setattr(copilot_overhead, 'run_process',
-                            lambda cmd, **kw: ProcessResult(3, 'no', ''))
-        call = copilot_overhead.one_call('replaced', True, 'p', 'm', 5)
-        assert call['ok'] is False and call['error'] == 'no usage in the output (exit 3, TransientError)'
-        # review round 2, D: the class of the result is named (not its text)
-        replaced_only = json.dumps({'type': 'session.usage_checkpoint', 'data': {
-            'promptCacheBreakState': [{'models': {'m': {'system_segments': [
-                {'segment': 'agent_replacement'}]}}}]}})
-        for result, found in ((ProcessResult(0, '', ''), 'BackendUnavailableError'),
-                              (ProcessResult(0, replaced_only, ''), 'no error')):
-            monkeypatch.setattr(copilot_overhead, 'run_process', lambda cmd, r=result, **kw: r)
-            call = copilot_overhead.one_call('replaced', True, 'p', 'm', 5)
-            assert call == {'ok': False, 'error': f'no usage in the output (exit 0, {found})'}
-        # a rate limit beside the usage: neither replaced nor detected
-        limit = json.dumps({'type': 'session.error', 'data': {'message': 'rate limit'}})
-        run = _copilot_run(_segments_as_copilot, [])
-        monkeypatch.setattr(copilot_overhead, 'run_process',
-                            lambda cmd, **kw: ProcessResult(0, run(cmd).stdout + '\n' + limit, ''))
-        for name, replaced in (('replaced', True), ('built-in', False)):
-            call = copilot_overhead.one_call(name, replaced, 'p', 'm', 5)
-            assert (call['ok'], call['error']) == (False, 'RateLimitError')
-        # another unavailable error (not the replacement's) is no detection
-        other = json.dumps({'type': 'session.error', 'data': {
-            'message': 'Execution failed: Model "x" is not available.'}})
-        monkeypatch.setattr(copilot_overhead, 'run_process',
-                            lambda cmd, **kw: ProcessResult(1, run(cmd).stdout + '\n' + other, ''))
-        call = copilot_overhead.one_call('built-in', False, 'p', 'm', 5)
-        assert (call['ok'], call['error']) == (False, 'BackendUnavailableError')
-
-    def test_call_values(self, monkeypatch):
-        ticks = iter([10.0, 12.5])
-        monkeypatch.setattr(copilot_overhead, 'time', SimpleNamespace(monotonic=lambda: next(ticks)))
-        monkeypatch.setattr(copilot_overhead, 'run_process',
-                            _copilot_run(_segments_as_copilot, [], tokens=(4079, 2447)))
-        assert copilot_overhead.one_call('replaced', True, 'p', 'm', 5) == {
-            'ok': True, 'wall': 2.5, 'in': 4079, 'out': 2447, 'segments': 1,
-            'system_tokens': 14, 'error': 'replaced'}
-
-    def test_system_segments(self):
-        def checkpoint(*segment_lists):
-            return {'type': 'session.usage_checkpoint', 'data': {'promptCacheBreakState': [
-                {'models': {f'm{i}': {'system_segments': [{'tokens': t} for t in segments]}
-                            for i, segments in enumerate(segment_lists)}}]}}
-        assert copilot_overhead.system_segments([]) == (0, 0)
-        assert copilot_overhead.system_segments(
-            [checkpoint([5, 6]), {'type': 'other'}, checkpoint([1], [7, 8, 9])]) == (3, 24)
-        with pytest.raises(KeyError):
-            copilot_overhead.system_segments([{'type': 'session.usage_checkpoint', 'data': {}}])
-
-    def test_unreadable_segments_counted_as_none(self, monkeypatch):
-        from src.llm.cli import ProcessResult
-        text = json.dumps({'type': 'session.usage_checkpoint', 'data': {'accountingSnapshot': {
-            'modelMetrics': {'m': {'usage': {'inputTokens': 1, 'outputTokens': 2}}}}}})
-        monkeypatch.setattr(copilot_overhead, 'run_process',
-                            lambda cmd, **kw: ProcessResult(0, text, ''))
-        call = copilot_overhead.one_call('built-in', False, 'p', 'm', 5)
-        assert (call['ok'], call['segments'], call['system_tokens']) == (True, 0, 0)
-
-    def test_prompts_are_the_engines(self):
-        from src.core import validation
-        from src.core.segmenter import SegmentType
-        from src.core.translator import TranslationEngine
-        from src.llm.fake import FakeBackend
-        engine = TranslationEngine(backend=FakeBackend())
-        for long, html, glossary in ((False, copilot_overhead.SHORT, copilot_overhead.GLOSSARY_SHORT),
-                                     (True, copilot_overhead.LONG, copilot_overhead.GLOSSARY_LONG)):
-            assert copilot_overhead.prompt_text(long) == engine._build_prompt(
-                'x', SegmentType.TEXT, glossary, copilot_overhead.BEFORE, copilot_overhead.AFTER,
-                html=validation.protect(html).html)
-        assert copilot_overhead.LONG.count('<p>') == 8
-        assert copilot_overhead.GLOSSARY_LONG.splitlines()[-1] == '- lantern-59 → 燈籠59號 [術語]'
-
-    def test_defaults_and_help(self, monkeypatch, capsys):
-        seen = []
-
-        def one_call(name, replaced, prompt, model, timeout):
-            seen.append((name, replaced, model, timeout))
-            return {'ok': True, 'wall': 0.0, 'error': 'x'}
-
-        monkeypatch.setattr(copilot_overhead, 'one_call', one_call)
-        assert copilot_overhead.main([]) == 0
-        assert len(seen) == 3 * 5
-        assert {(m, t) for _, _, m, t in seen} == {('claude-haiku-4.5', 120)}
-        assert [(n, r) for n, r, _, _ in seen[:5]] == [
-            ('built-in', False), ('replaced', True), ('replaced-long', True),
-            ('no-experimental', False), ('wrong-plugin-dir', False)]
-        assert capsys.readouterr().out.splitlines()[0].startswith(
-            'model claude-haiku-4.5  repetitions 3  prompts ')
-        seen.clear()
-        copilot_overhead.main(['--timeout', '7.5', '--repetitions', '1', '--only', 'replaced',
-                               'built-in', '--model', 'gpt-x'])
-        assert seen == [('built-in', False, 'gpt-x', 7.5), ('replaced', True, 'gpt-x', 7.5)]
-        capsys.readouterr()
-        with pytest.raises(SystemExit):
-            copilot_overhead.main(['--help'])
-        help_text = ' '.join(capsys.readouterr().out.split())
-        assert copilot_overhead.__doc__.split('\n')[0] in help_text
-        assert 'Makes REAL' not in help_text
-        for line in ('--model MODEL Model (default: claude-haiku-4.5)',
-                     '--repetitions REPETITIONS Calls per configuration',
-                     '--timeout TIMEOUT Seconds per call', '--raw Also print every call',
-                     '--only NAME [NAME ...] Run only these configurations (names as printed)'):
-            assert line in help_text
-
-
-class TestPhase9ScriptRound1:
-    """Review round 1, items E and F."""
-
-    def _never(self, monkeypatch):
-        seen = []
-        monkeypatch.setattr(copilot_overhead, 'one_call', lambda *a: seen.append(a) or {
-            'ok': True, 'wall': 0.0, 'error': 'x'})
-        return seen
-
-    @pytest.mark.parametrize('args', [['--only'], ['--only', 'replace'],
-                                      ['--only', 'built-in', 'replace'], ['--repetitions', '0'],
-                                      ['--repetitions', '-1'], ['--repetitions', 'x']])
-    def test_invalid_options_refused(self, monkeypatch, capsys, args):
-        seen = self._never(monkeypatch)
-        with pytest.raises(SystemExit) as info:
-            copilot_overhead.main(args)
-        assert info.value.code == 2 and seen == []
-        assert 'error: argument' in capsys.readouterr().err
-
-    def test_positive(self):
-        assert copilot_overhead.positive('1') == 1 and copilot_overhead.positive('7') == 7
-        with pytest.raises(Exception) as info:
-            copilot_overhead.positive('0')
-        assert str(info.value) == 'must be at least 1: 0'
-
-    def test_no_call_is_no_pass(self, monkeypatch):
-        seen = self._never(monkeypatch)
-        monkeypatch.setattr(copilot_overhead, 'CONFIGS', [])
-        assert copilot_overhead.main(['--repetitions', '1']) == 1 and seen == []
-
-    def test_raw_lines_flushed(self, monkeypatch):
-        import io
-
-        class Observed(io.StringIO):
-            def __init__(self):
-                super().__init__()
-                self.flushed_at = []
-
-            def flush(self):
-                self.flushed_at.append(self.getvalue().count('\n'))
-                super().flush()
-
-        stream = Observed()
-        monkeypatch.setattr(sys, 'stdout', stream)
-        self._never(monkeypatch)
-        copilot_overhead.main(['--repetitions', '2', '--only', 'replaced', '--raw'])
-        lines = stream.getvalue().splitlines()
-        raw = [i + 1 for i, line in enumerate(lines) if line.startswith('  ')]
-        assert raw == [2, 3]
-        assert all(n in stream.flushed_at for n in raw)  # flushed right after each
-
-    def test_header_names_the_side_effects(self):
-        doc = ' '.join(copilot_overhead.__doc__.split())
-        assert 'each call is saved as a session in the user\'s Copilot directory' in doc
-        assert '`plugin-data/_direct/`' in doc
-
-
-# --- Phase 10: reasoning effort script --------------------------------------------
-
-effort_check = _load('phase10_effort_check')
-# Imported at collection, before conftest's guard replaces it
-from src.llm.cli import run_process as real_run_process  # noqa: E402
-
-
-class UnexpectedProcess(BaseException):
-    """A measuring script started a process its test did not stub. A
-    BaseException, so the scripts' `except Exception` cannot count it as a
-    failed call and go on."""
-
-
-# The measuring scripts that import run_process by name: the suite's guard
-# (conftest.no_real_model_calls) replaces src.llm.cli.run_process, not
-# these copies
-MEASURING_SCRIPTS = (overhead, copilot_overhead, effort_check)
-
-
-@pytest.fixture(autouse=True)
-def no_unstubbed_script_process(monkeypatch):
-    """Every test here starts with the measuring scripts' run_process
-    failing; a test that expects calls installs its own stub over it."""
-    def unexpected(cmd, *args, **kwargs):
-        raise UnexpectedProcess(f'unexpected process in a test: {cmd[:1]}')
-    for module in MEASURING_SCRIPTS:
-        monkeypatch.setattr(module, 'run_process', unexpected)
-
-
-class TestNoRealModelProcess:
-
-    @pytest.mark.parametrize('module', MEASURING_SCRIPTS, ids=lambda m: m.__name__)
-    def test_scripts_process_stubbed(self, module):
-        with pytest.raises(UnexpectedProcess):
-            module.run_process(['copilot', '-p', 'x'], timeout=1, cwd='.', env={})
-
-    @pytest.mark.parametrize('program', ['claude', 'copilot'])
-    def test_model_programs_are_stand_ins(self, program, tmp_path):
-        """Even the real run_process (or a child process) reaches only the
-        session's stand-in (conftest.model_programs_replaced)."""
-        from tests.conftest import STAND_IN_EXIT
-        result = real_run_process([program, '-p', 'x'], timeout=30, cwd=str(tmp_path),
-                                  env=dict(os.environ))
-        assert result.returncode == STAND_IN_EXIT
-        assert f'tests do not run the real {program}' in result.stderr
-        child = subprocess.run([program, '--version'], capture_output=True, text=True)
-        assert child.returncode == STAND_IN_EXIT
-
-
-def _claude_json(thinking=7, error=False, reply='<p k="1">譯文</p>'):
-    return json.dumps({'type': 'result', 'is_error': error, 'result': reply, 'usage': {
-        'input_tokens': 10, 'cache_creation_input_tokens': 200, 'cache_read_input_tokens': 3000,
-        'output_tokens': 50, 'output_tokens_details': {'thinking_tokens': thinking}}})
-
-
-def _copilot_json(level='high', reasoning=30, reply='<p k="1">譯文</p>'):
-    events = [{'type': 'session.start', 'data': {'reasoningEffort': level}},
-              {'type': 'assistant.message', 'data': {'content': reply}},
-              {'type': 'session.usage_checkpoint', 'data': {
-                  'accountingSnapshot': {'modelMetrics': {
-                      'a': {'usage': {'inputTokens': 100, 'outputTokens': 40,
-                                      'reasoningTokens': reasoning}},
-                      'b': {'usage': {'inputTokens': 1, 'outputTokens': 2}}}},
-                  'promptCacheBreakState': [{'models': {'a': {'system_segments': [
-                      {'segment': 'agent_replacement'}]}}}]}}]
-    return '\n'.join(json.dumps(e) for e in events)
-
-
-class TestPhase10EffortScript:
-
-    def _run(self, monkeypatch, answer):
-        from src.llm.cli import ProcessResult
-        seen = []
-
-        def run(cmd, **kwargs):
-            seen.append((cmd, kwargs))
-            return ProcessResult(0, answer(cmd), '')
-        monkeypatch.setattr(effort_check, 'run_process', run)
-        return seen
-
-    def test_claude(self, monkeypatch, capsys):
-        from src.llm.claude_cli import ClaudeCLI, LEAN_FLAGS
-        monkeypatch.setenv('CLAUDE_CODE_EFFORT_LEVEL', 'max')
-        seen = self._run(monkeypatch, lambda cmd: _claude_json())
-        assert effort_check.main(['--backend', 'claude-cli', '--model', 'opus']) == 0
-        assert [c[c.index('--effort') + 1] for c, _ in seen] == ['low', 'high']
-        cmd, kwargs = seen[1]
-        assert cmd == ['claude', '-p', cmd[2], '--model', 'opus', '--effort', 'high',
-                       *LEAN_FLAGS, '--output-format', 'json']
-        assert 'Priya' in cmd[2] and '<p k="1">' in cmd[2]
-        assert kwargs['timeout'] == 180 and kwargs['cwd'] == ClaudeCLI().working_directory()
-        assert 'CLAUDE_CODE_EFFORT_LEVEL' not in kwargs['env']
-        out = capsys.readouterr().out.splitlines()
-        assert out[0] == (f'claude-cli opus  levels low high  timeout 180 s  prompt {len(cmd[2])} '
-                          'characters (invented paragraph)')
-        assert out[2].startswith('claude-cli   opus               high    reported -       wall ')
-        assert out[2].endswith('s  in   3210  out     50  reasoning      7  ok')
-
-    def test_copilot(self, monkeypatch, capsys):
-        from src.llm.copilot_cli import SYSTEM_PROMPT_ENV
-        seen = self._run(monkeypatch, lambda cmd: _copilot_json(cmd[cmd.index('--reasoning-effort') + 1]))
-        assert effort_check.main(['--backend', 'copilot-cli', '--model', 'gemini-4-carbon',
-                                  '--levels', 'medium', '--timeout', '33']) == 0
-        (cmd, kwargs), = seen
-        assert cmd[3:7] == ['--model', 'gemini-4-carbon', '--reasoning-effort', 'medium']
-        assert '--output-format' in cmd and cmd.count('--output-format') == 1
-        assert kwargs['timeout'] == 33 and kwargs['env'][SYSTEM_PROMPT_ENV]
-        out = capsys.readouterr().out.splitlines()
-        assert out[1].startswith('copilot-cli  gemini-4-carbon    medium  reported medium  wall ')
-        assert out[1].endswith('s  in    101  out     42  reasoning     30  ok')
-
-    @pytest.mark.parametrize('args', [
-        ['--backend', 'copilot-cli', '--model', 'gemini-4-carbon', '--levels', 'low', 'max'],
-        ['--backend', 'copilot-cli', '--model', 'claude-haiku-4.5', '--levels', 'low'],
-        ['--backend', 'claude-cli', '--model', 'opus', '--levels', 'none'],
-    ])
-    def test_refused_level_makes_no_call(self, monkeypatch, capsys, args):
-        seen = self._run(monkeypatch, lambda cmd: _claude_json())
-        with pytest.raises(SystemExit) as e:
-            effort_check.main(args)
-        assert e.value.code == 2 and seen == []
-        assert 'does not take' in capsys.readouterr().err
-
-    @pytest.mark.parametrize('answer, error', [
-        (lambda cmd: _claude_json(error=True), 'FAIL error result'),
-        (lambda cmd: _claude_json(reply='  '), 'FAIL empty reply'),
-        (lambda cmd: 'not json at all, ' + 'x' * 400, 'FAIL unreadable output'),
-    ])
-    def test_failed_claude_calls(self, monkeypatch, capsys, answer, error):
-        self._run(monkeypatch, answer)
-        assert effort_check.main(['--backend', 'claude-cli', '--model', 'haiku',
-                                  '--levels', 'low']) == 1
-        assert error in capsys.readouterr().out
-
-    def test_classified_error_and_exception(self, monkeypatch, capsys):
-        from src.llm.cli import ProcessResult
-        monkeypatch.setattr(effort_check, 'run_process',
-                            lambda cmd, **kw: ProcessResult(1, '', "You've hit your limit"))
-        assert effort_check.main(['--backend', 'claude-cli', '--model', 'haiku',
-                                  '--levels', 'low']) == 1
-        assert 'low     FAIL RateLimitError after ' in capsys.readouterr().out
-
-        def broken(cmd, **kw):
-            raise OSError('x')
-        monkeypatch.setattr(effort_check, 'run_process', broken)
-        call = effort_check.one_call(effort_check.llm.backend_for('claude-cli'), 'p', 'haiku',
-                                     'low', 5)
-        assert (call['ok'], call['error'], call['level']) == (False, 'OSError', 'low')
-
-    def test_copilot_values_without_reasoning(self):
-        values = effort_check.copilot_values(_copilot_json(level=None, reasoning=0))
-        assert (values['in'], values['out'], values['reasoning'], values['reported']) == (
-            101, 42, 0, '-')  # null (a model without levels): not a level
-        for reported, shown in (('max', 'max'), ('none', 'none'), ('minimal', '-'), ('bogus', '-'), (5, '-')):
-            assert effort_check.copilot_values(_copilot_json(level=reported))['reported'] == shown
-        values = effort_check.claude_values(json.dumps({'result': 'r', 'usage': {
-            'input_tokens': 1, 'output_tokens': 2}}))
-        assert (values['in'], values['reasoning'], values['error']) == (1, 0, None)
-
-    def test_call_values(self, monkeypatch):
-        ticks = iter([10.0, 12.5])
-        monkeypatch.setattr(effort_check, 'time', SimpleNamespace(monotonic=lambda: next(ticks)))
-        self._run(monkeypatch, lambda cmd: _claude_json())
-        call = effort_check.one_call(effort_check.llm.backend_for('claude-cli'), 'p', 'haiku',
-                                     'max', 5)
-        assert call == {'level': 'max', 'ok': True, 'wall': 2.5, 'reply': '<p k="1">譯文</p>',
-                        'in': 3210, 'out': 50, 'reasoning': 7, 'reported': '-', 'error': ''}
-
-    def test_help(self, tmp_path):
-        result = _run_script('phase10_effort_check', ['--help'], str(tmp_path))
-        assert result.returncode == 0 and '--levels' in result.stdout
-
-    def test_request_handed_to_the_product_command(self, monkeypatch):
-        from src.llm import LLMRequest, Message
-        backend = effort_check.llm.backend_for('copilot-cli')
-        seen = []
-        monkeypatch.setattr(backend, 'build_command', lambda p, r: seen.append(r) or ['x'])
-        assert effort_check.command(backend, 'PROMPT', 'gpt-6.2-sol', 'xhigh') == ['x']
-        assert seen == [LLMRequest(system='', messages=[Message('user', 'PROMPT')],
-                                   model='gpt-6.2-sol', timeout=0, effort='xhigh')]
-
-    def test_options(self, capsys):
-        with pytest.raises(SystemExit) as e:
-            effort_check.main(['--help'])
-        assert e.value.code == 0
-        out = ' '.join(capsys.readouterr().out.split())
-        assert out.startswith('usage: ') and '--backend {claude-cli,copilot-cli} --model MODEL' in out
-        assert '[--levels LEVEL [LEVEL ...]]' in out
-        assert 'Phase 10 measurement: does the project\'s reasoning effort reach the CLI?' in out
-        assert "--model MODEL One of the backend's models" in out
-        assert '--levels LEVEL [LEVEL ...] Levels to call with, in order (default: low high)' in out
-        assert '--timeout TIMEOUT Seconds per call (default 180, the product default)' in out
-        assert 'Makes REAL calls' not in out  # the first line only
-        for args, message in ((['--model', 'opus'], 'required: --backend'),
-                              (['--backend', 'claude-cli'], 'required: --model'),
-                              (['--backend', 'nope', '--model', 'opus'], "invalid choice: 'nope'")):
-            with pytest.raises(SystemExit) as e:
-                effort_check.main(args)
-            assert e.value.code == 2
-            assert message in capsys.readouterr().err
-
-    @pytest.mark.parametrize('args, message', [
-        (['--backend', 'copilot-cli', '--model', 'gemini-4-carbon', '--levels', 'xhigh', 'max'],
-         'gemini-4-carbon (copilot-cli) does not take xhigh, max; it takes: low, medium, high'),
-        (['--backend', 'copilot-cli', '--model', 'claude-haiku-4.5', '--levels', 'low'],
-         'claude-haiku-4.5 (copilot-cli) does not take low; it takes: none'),
-    ])
-    def test_refusal_message(self, capsys, args, message):
-        with pytest.raises(SystemExit):
-            effort_check.main(args)
-        assert capsys.readouterr().err.splitlines()[-1].endswith(f'error: {message}')
-
-    def test_lines_flushed(self, monkeypatch):
-        import io
-        self._run(monkeypatch, lambda cmd: _claude_json())
-
-        class Observed(io.StringIO):
-            def __init__(self):
-                super().__init__()
-                self.flushed_at = []
-
-            def flush(self):
-                self.flushed_at.append(self.getvalue().count('\n'))
-                super().flush()
-
-        stream = Observed()
-        monkeypatch.setattr(sys, 'stdout', stream)
-        effort_check.main(['--backend', 'claude-cli', '--model', 'haiku'])
-        assert 2 in stream.flushed_at and 3 in stream.flushed_at
-
-    def test_failed_call_wall(self, monkeypatch):
-        ticks = iter([10.0, 14.0])
-        monkeypatch.setattr(effort_check, 'time', SimpleNamespace(monotonic=lambda: next(ticks)))
-
-        def broken(cmd, **kw):
-            raise OSError('x')
-        monkeypatch.setattr(effort_check, 'run_process', broken)
-        call = effort_check.one_call(effort_check.llm.backend_for('claude-cli'), 'p', 'haiku',
-                                     'low', 5)
-        assert call == {'level': 'low', 'ok': False, 'error': 'OSError', 'wall': 4.0}
-
-    def test_echoed_phrase_is_no_error(self, monkeypatch):
-        """The prompt goes to the backend's classification: a short reply that
-        repeats a phrase of the request is not taken for an error."""
-        reply = json.dumps({'result': 'authentication_error', 'usage': {
-            'input_tokens': 1, 'output_tokens': 1}})
-        self._run(monkeypatch, lambda cmd: reply)
-        call = effort_check.one_call(effort_check.llm.backend_for('claude-cli'),
-                                     'translate: authentication_error', 'haiku', 'low', 5)
-        assert call['ok'] is True
-
-    def test_missing_reply_and_level(self):
-        values = effort_check.claude_values(json.dumps({'result': None, 'usage': {
-            'input_tokens': 1, 'output_tokens': 2}}))
-        assert values['reply'] == ''
-        events = [json.loads(line) for line in _copilot_json().splitlines()][1:]
-        values = effort_check.copilot_values('\n'.join(json.dumps(e) for e in events))
-        assert values['reported'] == '-'
+# --- no real model program -------------------------------------------------------
+
+image_check = _load('pdf_image_check')
+
+
+@pytest.mark.parametrize('program', ['claude', 'copilot'])
+def test_model_programs_are_stand_ins(program):
+    """A program started by name, also by a script, is the session's
+    stand-in (conftest.model_programs_replaced)."""
+    from tests.conftest import STAND_IN_EXIT
+    child = subprocess.run([program, '--version'], capture_output=True, text=True)
+    assert child.returncode == STAND_IN_EXIT
+    assert f'tests do not run the real {program}' in child.stderr
 
 
 # --- Phase 12: Copilot SDK check -------------------------------------------------
@@ -6143,7 +5449,7 @@ class TestPhase12SdkCheck:
         assert e.value.code == 0
         out = ' '.join(capsys.readouterr().out.split())
         assert out.startswith('usage: ')
-        assert ('Phase 12 check: the Copilot SDK backend (copilot-sdk) against the real '
+        assert ('Phase 12 check: the Copilot SDK backend (`copilot`) against the real '
                 'runtime. options:') in out
         for text in ('--model MODEL Model of every call but the effort one (default '
                      'claude-haiku-4.5)',
@@ -6154,9 +5460,9 @@ class TestPhase12SdkCheck:
                      'model call must have started by then)'):
             assert text in out
         with pytest.raises(SystemExit) as e:
-            sdk_check.main(['--level', 'max', '--effort-model', 'gemini-4-argon'])
+            sdk_check.main(['--level', 'max', '--effort-model', 'gemini-4-carbon'])
         assert e.value.code == 2
-        assert 'error: gemini-4-argon does not take max' in capsys.readouterr().err
+        assert 'error: gemini-4-carbon does not take max' in capsys.readouterr().err
         with pytest.raises(SystemExit) as e:
             sdk_check.main(['--model', 'claude-haiku-5.5'])
         assert e.value.code == 2
@@ -6182,3 +5488,401 @@ class TestPhase12SdkCheck:
         doc = ' '.join(sdk_check.__doc__.split())
         assert 'Makes REAL model calls' in doc
         assert 'It prints no account data' in doc
+
+
+# --- Image input script ------------------------------------------------------
+
+
+class TestPdfImageCheck:
+
+    @pytest.fixture(autouse=True)
+    def a_model_without_images(self, monkeypatch):
+        from src.llm import ModelInfo, copilot_models, copilot_sdk
+        models = [*copilot_models.MODELS, ModelInfo('text-only', 'Text only', '')]
+        for module in (copilot_models, copilot_sdk):
+            monkeypatch.setattr(module, 'MODELS', models)
+    """scripts/verify/pdf_image_check.py without a model call: the image,
+    the classification and the report (the backend's complete stubbed)."""
+
+    def test_png(self):
+        import struct
+        import zlib
+        data = image_check.text_png('B', scale=2, margin=1)
+        assert data[:8] == b'\x89PNG\r\n\x1a\n'
+        length, kind = struct.unpack('>I4s', data[8:16])
+        width, height, depth, colour = struct.unpack('>IIBB', data[16:26])
+        assert (kind, length, depth, colour) == (b'IHDR', 13, 8, 2)
+        # 1 + 5 + 1 + 1 font pixels wide, 1 + 7 + 1 high, each 2x2
+        assert (width, height) == (16, 18)
+        start = data.index(b'IDAT') + 4
+        raw = zlib.decompress(data[start:data.index(b'IEND') - 8])
+        assert len(raw) == height * (1 + 3 * width)
+        rows = [raw[r * (1 + 3 * width) + 1:(r + 1) * (1 + 3 * width)] for r in range(height)]
+        assert rows[0] == image_check.PAPER * width
+        # the first row of B: 11110, after one font pixel of margin
+        assert rows[2][:3 * 2] == image_check.PAPER * 2
+        assert rows[2][3 * 2:3 * 4] == image_check.INK * 2
+        assert rows[2][3 * 10:3 * 12] == image_check.PAPER * 2
+
+    @pytest.mark.parametrize('reply, result', [
+        ('BLUE 7419', 'correct'), ('The image says: blue 7419.', 'correct'),
+        ('BLUE 749', 'misread'), ('GREEN 7419', 'misread'),
+        ('7 4 1 9', 'misread'), ('I see no image.', 'ignored'), ('', 'ignored'),
+        ('Blue sky', 'misread'), ('GREEN 7400', 'misread'),
+        ('BLUE 74190', 'misread'), ('BLUEISH 7419', 'misread'), ('BLUE\n  7 4 1 9', 'correct'),
+        ('blue, 7419!', 'correct'), ('1974', 'ignored'), ('BLUE7419', 'correct'),
+        ('BLUE 7419\n2 lines', 'correct'), ('BLUE 741\n9', 'misread'), ('BLUE 74 19', 'misread'),
+        ('BLUE 7  4 1 9', 'misread'),
+    ])
+    def test_classify(self, reply, result):
+        assert image_check.classify(reply) == result
+
+    def test_png_chunks(self):
+        """Every chunk well formed (length, CRC), the header exact, the
+        glyphs one font pixel apart."""
+        import struct
+        import zlib
+        data = image_check.text_png('BL', scale=1, margin=0)
+        chunks, at = [], 8
+        while at < len(data):
+            (length,) = struct.unpack('>I', data[at:at + 4])
+            kind, body = data[at + 4:at + 8], data[at + 8:at + 8 + length]
+            (crc,) = struct.unpack('>I', data[at + 8 + length:at + 12 + length])
+            assert crc == zlib.crc32(kind + body)
+            chunks.append((kind, body))
+            at += 12 + length
+        assert [k for k, _ in chunks] == [b'IHDR', b'IDAT', b'IEND']
+        assert chunks[0][1] == struct.pack('>IIBBBBB', 12, 7, 8, 2, 0, 0, 0)
+        assert chunks[2][1] == b''
+        raw = zlib.decompress(chunks[1][1])
+        first = raw[1:1 + 3 * 12]  # B's 11110, a gap, L's 10000, a gap
+        bits = ''.join('1' if first[3 * i:3 * i + 3] == image_check.INK else '0'
+                       for i in range(12))
+        assert bits == '111100100000'
+        assert zlib.compress(raw, 9) == chunks[1][1]
+
+    def test_copilot_version(self, monkeypatch):
+        import tempfile
+        calls = []
+        monkeypatch.setattr(image_check, 'run_process', lambda cmd, **k: calls.append((cmd, k))
+                            or SimpleNamespace(stdout='\nCLI 1.2.3\n', returncode=0))
+        assert image_check.copilot_version() == '1.2.3'
+        for stdout, code in (('GitHub Copilot CLI 1.0.128.\n', 1), ('/Users/x/secret\n', 0),
+                             ('', 0), ('error: 1.2.3 at /home/x/y\n', 0)):
+            monkeypatch.setattr(image_check, 'run_process', lambda cmd, s=stdout, c=code, **k:
+                                SimpleNamespace(stdout=s, returncode=c))
+            assert image_check.copilot_version() == f'unknown (exit {code})'
+        monkeypatch.setattr(image_check, 'run_process', lambda cmd, **k: SimpleNamespace(
+            stdout='GitHub Copilot CLI 1.0.128.\nRun copilot update\n', returncode=0))
+        assert image_check.copilot_version() == '1.0.128'
+        assert calls == [(['copilot', '--version'],
+                          {'capture_output': True, 'text': True, 'timeout': 30, 'cwd': tempfile.gettempdir()})]
+
+        def missing(cmd, **k):
+            raise FileNotFoundError('copilot')
+        monkeypatch.setattr(image_check, 'run_process', missing)
+        assert image_check.copilot_version() == 'unknown (FileNotFoundError)'
+
+    def test_measure(self, monkeypatch):
+        from src.llm import Image, LLMRequest, LLMResponse, Message, TransientError
+        seen = []
+        times = iter([10.0, 12.5, 20.0, 21.0])
+        monkeypatch.setattr(image_check.time, 'monotonic', lambda: next(times))
+        image = Image(b'png', 'image/png')
+
+        def complete(backend, request, cancel):
+            seen.append(request)
+            if len(seen) == 2:
+                raise TransientError('e' * 100 + 'END')
+            return LLMResponse('BLUE 7419', 'complete', None, request.model)
+
+        monkeypatch.setattr(image_check.copilot_sdk.CopilotSDK, 'complete', complete)
+        assert image_check.measure('m1', image, 45) == {
+            'model': 'm1', 'result': 'correct', 'seconds': 2.5, 'tokens_in': None, 'error': '',
+            'reason': None}
+        assert seen[0] == LLMRequest(system='', messages=[Message('user', image_check.PROMPT)],
+                                     model='m1', timeout=45, images=[image])
+        assert image_check.measure('m2', image, 45) == {
+            'model': 'm2', 'result': 'error', 'seconds': 1.0, 'tokens_in': None,
+            'error': 'TransientError (other)', 'reason': 'other'}
+
+    def _run(self, monkeypatch, tmp_path, capsys, replies, leave=False, argv=None):
+        from src.llm import LLMResponse, Usage
+        state = tmp_path / 'state'
+        state.mkdir()
+        (state / 'old').mkdir()
+        monkeypatch.setattr(image_check, 'SESSION_STATE', str(state))
+        monkeypatch.setattr(image_check, 'run_process', lambda cmd, **k: SimpleNamespace(
+            stdout='GitHub Copilot CLI 9.9.9.\nmore\n', returncode=0))
+        seen = []
+
+        def complete(backend, request, cancel):
+            seen.append(request)
+            if leave:
+                (state / request.model).mkdir()
+            reply = replies[request.model]
+            if isinstance(reply, Exception):
+                raise reply
+            return LLMResponse(reply, 'complete', Usage(12, 3), request.model)
+
+        monkeypatch.setattr(image_check.copilot_sdk.CopilotSDK, 'complete', complete)
+        code = image_check.main(['--models', *replies] if argv is None else argv)
+        return code, capsys.readouterr().out, seen
+
+    def test_report(self, monkeypatch, tmp_path, capsys):
+        from src.llm import BackendUnavailableError, copilot_sdk
+        recorded = copilot_sdk.MODELS
+        code, out, seen = self._run(monkeypatch, tmp_path, capsys, {
+            'claude-haiku-5.5': 'BLUE 7419', 'gpt-6-luna': 'BLUE 749',
+            'text-only': BackendUnavailableError('x' * 200 + 'Model "text-only" is not available.')})
+        assert code == 0
+        assert 'Copilot CLI: 9.9.9' in out.splitlines()
+        assert 'more' not in out
+        lines = out.splitlines()
+        row = next(line for line in lines if line.startswith('claude-haiku-5.5'))
+        assert row.split()[1:5] == ['correct', '0.0', '12', 'images'] and row == row.rstrip()
+        assert any(line.split()[:2] == ['gpt-6-luna', 'misread'] for line in lines)
+        error = next(line for line in lines if line.startswith('text-only'))
+        assert error.split()[1] == 'error' and error.split()[3] == '-'
+        assert error.endswith('  no images BackendUnavailableError (model_unavailable)')
+        assert 'mismatch' not in out
+        assert 'xx' not in out
+        assert 'session folders: 1 before, 0 new left after' in out
+        # every call carried the image, with the prompt; the refusal was lifted only meanwhile
+        assert all(r.images[0].data == image_check.text_png() and r.images[0].mime_type
+                   == 'image/png' and r.messages[0].content == image_check.PROMPT
+                   and r.timeout == 120 for r in seen)
+        assert copilot_sdk.MODELS is recorded
+
+    def test_defaults_all_models(self, monkeypatch, tmp_path, capsys):
+        from src.llm import copilot_models
+        from src.llm import BackendUnavailableError
+        replies = {m.alias: 'BLUE 7419' if m.images else
+                   BackendUnavailableError(f'Model "{m.alias}" is not available.')
+                   for m in copilot_models.MODELS}
+        code, out, seen = self._run(monkeypatch, tmp_path, capsys, replies, argv=['--timeout', '45'])
+        assert code == 0 and 'mismatch' not in out
+        assert [r.model for r in seen] == list(replies)
+        assert all(r.timeout == 45 and isinstance(r.timeout, int) for r in seen)
+        assert (f'\n{"model":<20} {"result":<13} {"seconds":>8} {"tokens in":>10}  '
+                f'{"recorded":<9} error\n' in out)
+        assert f'image: {len(image_check.text_png())} bytes, text \'BLUE 7419\'' in out
+        with pytest.raises(SystemExit):
+            image_check.main(['--models', 'no-such-model'])
+
+    def test_session_left_fails(self, monkeypatch, tmp_path, capsys):
+        code, out, _ = self._run(monkeypatch, tmp_path, capsys,
+                                 {'claude-haiku-5.5': 'BLUE 7419'}, leave=True)
+        assert code == 1
+        assert '1 new left after' in out
+
+    @pytest.mark.parametrize('errors, code, mismatched', [
+        ({'gpt-6-luna': 'auth'}, 1, ['gpt-6-luna (recorded True)']),  # a login failure never passes
+        ({'gpt-6-luna': 'other'}, 1, ['gpt-6-luna (recorded True)']),
+        ({'gpt-6-luna': 'unavailable', 'claude-haiku-5.5': 'unavailable'}, 1,   # none read it
+         ['claude-haiku-5.5 (recorded True)', 'gpt-6-luna (recorded True)']),
+        ({'gpt-6-luna': 'unavailable'}, 1, ['gpt-6-luna (recorded True)']),
+        ({'gpt-6-luna': 'ignored'}, 1, ['gpt-6-luna (recorded True)']),
+        ({'text-only': 'unavailable'}, 0, []),       # recorded without: agrees
+        ({'text-only': 'ignored'}, 0, []),
+        ({'text-only': 'read'}, 1, ['text-only (recorded False)']),  # reads it now
+        ({'text-only': 'auth'}, 1, []),              # agrees, but a login failure never passes
+        ({'text-only': 'other'}, 1, []),
+        ({}, 0, []),
+    ])
+    def test_exit_code(self, monkeypatch, tmp_path, capsys, errors, code, mismatched):
+        from src.llm import AuthError, BackendUnavailableError, TransientError
+        made = {'auth': lambda: AuthError('not logged in, see /Users/someone'),
+                'other': lambda: TransientError('broken'),
+                'unavailable': lambda: BackendUnavailableError('Model "m" is not available.'),
+                'ignored': lambda: 'I see no image.', 'read': lambda: 'BLUE 7419'}
+        replies = {'claude-haiku-5.5': 'BLUE 7419', 'gpt-6-luna': 'BLUE 7419', 'text-only': 'no'}
+        replies.update({m: made[kind]() for m, kind in errors.items()})
+        result, out, _ = self._run(monkeypatch, tmp_path, capsys, replies)
+        assert result == code
+        assert '/Users/someone' not in out
+        assert [line for line in out.splitlines() if line.startswith('mismatch')] == [
+            f'mismatch with ModelInfo.images: {m}' for m in mismatched]
+
+    @pytest.mark.parametrize('value, why', [
+        ('29', 'at least 30 seconds'), ('0', 'at least 30 seconds'), ('-5', 'at least 30 seconds'),
+        ('x', "not an integer: 'x'"), ('30.5', "not an integer: '30.5'")])
+    def test_timeout_refused(self, value, why, capsys):
+        with pytest.raises(SystemExit) as raised:
+            image_check.main(['--timeout', value])
+        assert raised.value.code == 2
+        assert why in capsys.readouterr().err
+
+    def test_timeout_least(self):
+        assert image_check.timeout_seconds('30') == 30
+
+    @pytest.mark.parametrize('reply', ['', '  \n '])
+    def test_empty_reply_fails(self, monkeypatch, tmp_path, capsys, reply):
+        code, out, _ = self._run(monkeypatch, tmp_path, capsys,
+                                 {'claude-haiku-5.5': 'BLUE 7419', 'gpt-6-luna': reply})
+        assert code == 1
+        row = next(line for line in out.splitlines() if line.startswith('gpt-6-luna'))
+        assert row.split()[1] == 'error' and row.endswith('  empty reply (no_reply)')
+        assert row.split()[3] == '12'  # the duration: test_empty_reply_measured
+
+    def test_empty_reply_measured(self, monkeypatch):
+        from src.llm import Image, LLMResponse
+        times = iter([10.0, 11.5])
+        monkeypatch.setattr(image_check.time, 'monotonic', lambda: next(times))
+        monkeypatch.setattr(image_check.copilot_sdk.CopilotSDK, 'complete',
+                            lambda backend, request, cancel: LLMResponse(' ', 'complete', None, 'm'))
+        assert image_check.measure('m', Image(b'png', 'image/png'), 45) == {
+            'model': 'm', 'result': 'error', 'seconds': 1.5, 'tokens_in': None,
+            'error': 'empty reply (no_reply)', 'reason': 'no_reply'}
+
+    def test_unreadable_session_folder_fails(self, monkeypatch, tmp_path, capsys):
+        def unreadable(path):
+            raise PermissionError(13, 'denied', path)
+        monkeypatch.setattr(image_check.os, 'listdir', unreadable)
+        code, out, _ = self._run(monkeypatch, tmp_path, capsys, {'claude-haiku-5.5': 'BLUE 7419'})
+        assert code == 1
+        assert 'session folders: the folder could not be read' in out.splitlines()
+        assert str(tmp_path) not in out
+
+    def test_session_folder_unreadable_afterwards_fails(self, monkeypatch, tmp_path, capsys):
+        real, calls = image_check.os.listdir, []
+
+        def later(path):
+            calls.append(path)
+            if len(calls) > 1:
+                raise PermissionError(13, 'denied', path)
+            return real(path)
+        monkeypatch.setattr(image_check.os, 'listdir', later)
+        code, out, _ = self._run(monkeypatch, tmp_path, capsys, {'claude-haiku-5.5': 'BLUE 7419'})
+        assert code == 1 and len(calls) == 2
+        assert 'session folders: the folder could not be read' in out.splitlines()
+
+    def test_missing_session_folder_is_empty(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(image_check, 'SESSION_STATE', str(tmp_path / 'none'))
+        assert image_check.session_folders() == set()
+
+    def test_client_stopped_before_the_count(self, monkeypatch, tmp_path, capsys):
+        """A folder the runtime removes only when the client stops (a late
+        delete) is not counted as left."""
+        from src.llm import copilot_sdk
+        from tests.test_copilot_sdk import FakeClient, _event
+        state = tmp_path / 'state'
+        state.mkdir()
+
+        class LateDelete(FakeClient):
+            async def stop(self):
+                (state / 'late').rmdir()
+                await super().stop()
+
+        async def respond(session, prompt):
+            (state / 'late').mkdir()
+            return _event('assistant.message', content='BLUE 7419')
+
+        monkeypatch.setattr(copilot_sdk, '_new_client', lambda: LateDelete(respond=respond))
+        monkeypatch.setattr(image_check, 'SESSION_STATE', str(state))
+        monkeypatch.setattr(image_check, 'run_process', lambda cmd, **k: SimpleNamespace(
+            stdout='', returncode=0))
+        assert image_check.main(['--models', 'claude-haiku-5.5']) == 0
+        assert 'session folders: 0 before, 0 new left after' in capsys.readouterr().out
+
+    def test_reason(self):
+        from src.llm import AuthError, BackendUnavailableError
+        assert image_check.reason(BackendUnavailableError('Model "x" is not available')) == \
+            'model_unavailable'
+        assert image_check.reason(BackendUnavailableError('no copilot program')) == 'other'
+        assert image_check.reason(ValueError('Model "x" is not available')) == 'other'
+        assert image_check.reason(AuthError('x')) == 'auth'
+
+    def test_refusal_lifted_during_the_calls(self, monkeypatch, tmp_path, capsys):
+        """A model recorded without images is called all the same, through
+        the backend's own complete (fake SDK client), with the image; the
+        client is stopped before the folders are counted."""
+        import base64
+        from src.llm import copilot_sdk
+        from tests.test_copilot_sdk import FakeClient, _event
+
+        async def respond(session, prompt):
+            return _event('assistant.message', content='BLUE 7419')
+
+        fake = FakeClient(respond=respond)
+        monkeypatch.setattr(copilot_sdk, '_new_client', lambda: fake)
+        monkeypatch.setattr(image_check, 'SESSION_STATE', str(tmp_path / 'none'))
+        monkeypatch.setattr(image_check, 'run_process', lambda cmd, **k: SimpleNamespace(
+            stdout='', returncode=3))
+        # recorded without images, reads it: shown, and the record is out of date
+        assert image_check.main(['--models', 'text-only']) == 1
+        out = capsys.readouterr().out
+        assert any(line.split()[:2] == ['text-only', 'correct'] for line in out.splitlines())
+        assert 'mismatch with ModelInfo.images: text-only (recorded False)' in out.splitlines()
+        (session,) = fake.sessions
+        assert session.options['model'] == 'text-only'
+        [attachment] = session.kwargs['attachments']
+        assert base64.b64decode(attachment['data']) == image_check.text_png()
+        assert ('stop',) in fake.log  # the client was stopped (as at exit)
+        assert copilot_sdk._runtime._closed
+        assert 'Copilot CLI: unknown (exit 3)' in out
+        assert 'session folders: 0 before' in out
+
+
+# --- the Claude SDK check ---------------------------------------------------------
+
+claude_check = _load('claude_sdk_check')
+
+
+class _ClaudeStream:
+    """In place of claude_sdk._query: answers like the real one (the long
+    story never ends by itself); `running` are its processes."""
+
+    def __init__(self, blind=()):
+        self.running, self.blind, self.calls = [], blind, 0
+
+    async def __call__(self, prompt, options):
+        import asyncio
+        import claude_agent_sdk as sdk
+        blocks = [m async for m in prompt][0]['message']['content']
+        self.calls += 1
+        self.running.append(self.calls)
+        me = self.calls
+        try:
+            if options['model'].startswith('no-such'):
+                yield sdk.AssistantMessage([sdk.TextBlock('no model')], 'm', error='model_not_found')
+                return
+            if blocks[-1]['text'] == claude_check.LONG:
+                await asyncio.Event().wait()
+            await asyncio.sleep(0.2)
+            text = '譯文' if len(blocks) == 1 else 'sorry' if options['model'] in self.blind else 'BLUE 7419'
+            yield sdk.AssistantMessage([sdk.TextBlock(text)], f"claude-{options['model']}-0")
+            yield sdk.ResultMessage('success', 1, 1, False, 1, 's', usage={'input_tokens': 3, 'output_tokens': 2})
+        finally:
+            self.running.remove(me)
+
+
+class TestClaudeSdkCheck:
+
+    def _run(self, monkeypatch, tmp_path, stream, *args):
+        from src.llm import claude_sdk
+        monkeypatch.setattr(claude_sdk, '_query', stream)
+        monkeypatch.setattr(claude_check, 'children', lambda: list(stream.running))
+        monkeypatch.setattr(claude_check, '_pause', lambda s: None)
+        monkeypatch.setattr(claude_check, 'TIMEOUT_SECONDS', 0.3)
+        monkeypatch.setattr(claude_check.tempfile, 'tempdir', str(tmp_path))
+        monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path / 'config'))
+        return claude_check.main(list(args))
+
+    def test_passes(self, monkeypatch, tmp_path, capsys):
+        stream = _ClaudeStream()
+        assert self._run(monkeypatch, tmp_path, stream) == 0
+        out = capsys.readouterr().out
+        assert out.endswith('PASS\n') and 'answered by claude-opus-0' in out and '譯文' not in out
+        assert stream.calls == 15 and os.listdir(tmp_path) == []
+
+    def test_a_model_that_does_not_see_the_image(self, monkeypatch, tmp_path, capsys):
+        assert self._run(monkeypatch, tmp_path, _ClaudeStream(blind=('opus',)), '--model', 'sonnet') == 1
+        assert capsys.readouterr().out.endswith('FAIL: opus read the image\n')
+
+    def test_session_folders(self, monkeypatch, tmp_path):
+        monkeypatch.setenv('CLAUDE_CONFIG_DIR', str(tmp_path))
+        folder = tmp_path / 'projects' / '-private-var-T-claude-sdk-check-a-b'
+        folder.mkdir(parents=True)
+        assert claude_check.session_folders('/var/T/claude-sdk-check-a_b') == [str(folder)]
+        assert claude_check.session_folders('/var/T/claude-sdk-check-other') == []

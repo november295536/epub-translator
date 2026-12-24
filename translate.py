@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import os
-import shutil
 import sys
 import time
 from collections import Counter
@@ -18,11 +17,12 @@ import click
 
 import src.llm as llm
 
-from src.epub.extractor import EPUBError, EPUBExtractor
-from src.core.segmenter import Segmenter, SegmentType
+from src.epub.extractor import EPUBError
+from src.core import create as project_create
+from src.core.segmenter import SegmentType
 from src.core.project import (
     MAX_TIMEOUT, MIN_TIMEOUT, ProjectLock, ProjectLockedError, ProjectManager, SegmentStatus,
-    SettingError, effort_label, effort_levels, effort_reset_note, sha256_file, source_epub_path,
+    SettingError, effort_label, effort_levels, effort_reset_note, source_epub_path,
 )
 from src.core.runcontrol import DebouncedSaver, resume_delay
 from src.core.translator import (
@@ -63,7 +63,7 @@ logger = logging.getLogger('src.cli')
 
 # Parameters whose value is book text or a glossary entry: the process log
 # gets their length only
-_TEXT_PARAMS = frozenset({'text', 'term', 'translation', 'note', 'gender'})
+_TEXT_PARAMS = frozenset({'text', 'term', 'translation', 'note', 'gender', 'title', 'author'})
 
 
 def _command_line(ctx) -> str:
@@ -150,56 +150,55 @@ def init(epub_file):
         click.echo(f"專案已存在：{project_dir}")
         click.echo("如需重新初始化，請先刪除專案目錄。")
         sys.exit(1)
-
-    # The project owns its copy of the book
-    os.makedirs(project_dir, exist_ok=True)
-    epub_path = os.path.abspath(os.path.join(project_dir, 'source.epub'))
-    shutil.copy2(epub_file, epub_path)
+    from src.pdf import project as pdf_project
+    if pdf_project.is_pdf_project(project_dir):
+        click.echo(f"PDF 專案已存在（轉換中）：{project_dir}")
+        click.echo("請改檔名，或先刪除該專案目錄。")
+        sys.exit(1)
 
     click.echo(f"正在解析 EPUB：{epub_file}")
-    extractor = EPUBExtractor(epub_path)
     try:
-        extractor.load()
+        created = project_create.create_project(project_dir, epub_file)
     except EPUBError as e:
-        os.remove(epub_path)
         click.echo(f"無法解析 EPUB：{e}")
         sys.exit(1)
-    metadata = extractor.get_metadata()
-
-    click.echo(f"書名：{metadata['title']}")
-    click.echo(f"作者：{metadata['author']}")
-
-    chapters = extractor.extract_chapters()
-    click.echo(f"提取了 {len(chapters)} 個章節")
-    for chapter_id, reason in extractor.failed:
-        click.echo(f"無法解析的章節（不分段）：{chapter_id}：{reason}")
-
-    segmenter = Segmenter()
-    all_segments = []
-    for chapter in chapters:
-        segs = segmenter.segment_chapter(chapter.id, chapter.body)
-        all_segments.extend(segs)
-
-    click.echo(f"分段完成：共 {len(all_segments)} 個段落")
-    passthrough = sum(s.passthrough for s in all_segments)
-    if passthrough:
-        click.echo(f"其中 {passthrough} 個是沒有註解的程式碼，原樣保留，不需翻譯")
-
-    pm.create(
-        epub_path=epub_path,
-        title=metadata['title'],
-        author=metadata['author'],
-        segments=all_segments,
-        source_sha256=sha256_file(epub_path),
-        segmentation=segmenter.rules,
-    )
+    _report_created(created)
 
     click.echo(f"專案已建立：{project_dir}")
     click.echo("使用 'python translate.py start' 開始翻譯")
 
 
+def _report_created(created) -> None:
+    """What `init` (and PDF generate) say about a new project."""
+    click.echo(f"書名：{created.metadata['title']}")
+    click.echo(f"作者：{created.metadata['author']}")
+    click.echo(f"提取了 {created.chapters} 個章節")
+    for chapter_id, reason in created.unparsed:
+        click.echo(f"無法解析的章節（不分段）：{chapter_id}：{reason}")
+    click.echo(f"分段完成：共 {len(created.segments)} 個段落")
+    passthrough = sum(s.passthrough for s in created.segments)
+    if passthrough:
+        click.echo(f"其中 {passthrough} 個是沒有註解的程式碼，原樣保留，不需翻譯")
+
+
+class _ProviderChoice(click.Choice):
+    """A provider's name; the names from before 2.5.0 are accepted."""
+
+    def __init__(self):
+        super().__init__(list(llm.BACKENDS))
+
+    def convert(self, value, param, ctx):
+        return super().convert(llm.provider_name(value), param, ctx)
+
+
+def _provider_option(help_text: str):
+    # --backend: its name before 2.5.0
+    return click.option('--provider', '--backend', '-b', 'backend', default=None, type=_ProviderChoice(),
+                        help=help_text)
+
+
 # The option each refused setting is reported against
-_SETTING_OPTIONS = {'backend': "'--backend' / '-b'", 'model': "'--model' / '-m'",
+_SETTING_OPTIONS = {'backend': "'--provider' / '-b'", 'model': "'--model' / '-m'",
                     'effort': "'--effort' / '-e'", 'timeout': "'--timeout' / '-t'"}
 
 
@@ -224,10 +223,9 @@ def _settings_line(pm) -> str:
 
 @cli.command()
 @click.option('--project', '-p', default=None, help='Project directory path')
-@click.option('--backend', '-b', default=None, type=click.Choice(sorted(llm.BACKENDS)),
-              help="Backend for this and later runs (default: the project's, else claude-cli)")
+@_provider_option("Model provider for this and later runs (default: the project's)")
 @click.option('--model', '-m', default=None,
-              help="Translation model: one of the backend's models")
+              help="Translation model: one of the provider's models")
 @click.option('--workers', '-w', type=click.IntRange(1, 20), default=1,
               help='Number of parallel workers (1-20)')
 @click.option('--retry-failed', is_flag=True, default=False,
@@ -253,8 +251,13 @@ def start(project, backend, model, workers, retry_failed):
 
 
 def _start(project_dir, backend, model, workers, retry_failed):
+    from src.pdf import project as pdf_project
+    refused = pdf_project.translation_refused(project_dir)   # under the lock
+    if refused:
+        click.echo(refused)
+        sys.exit(1)
     pm = ProjectManager(project_dir)
-    pm.load()  # under the lock: the backend and model are checked against this
+    pm.load()  # under the lock: the provider and model are checked against this
     if _select_model(pm, backend, model):
         pm.save()
 
@@ -267,8 +270,7 @@ def _start(project_dir, backend, model, workers, retry_failed):
         return
 
     progress = pm.get_progress()
-    click.echo(f"使用模型：{pm.data.model}"
-               + (f"（{pm.data.backend}）" if pm.data.backend else ''))
+    click.echo(f"使用模型：{pm.data.model}（{pm.call_settings().provider}）")
     click.echo(_settings_line(pm))
     click.echo(f"繼續翻譯：{progress['translated']}/{progress['total']} 已完成 ({progress['percent']}%)")
     click.echo(f"剩餘 {len(pending)} 個段落待翻譯")
@@ -608,6 +610,284 @@ def _start_parallel(pm, gm, pending, all_segments, progress, num_workers, log_di
     return failed
 
 
+_PDF_STEPS = ('probe', 'extract', 'structure', 'pages', 'generate')
+
+
+def _page_model_options(command):
+    """The options of the two models of a PDF page; stored with the conversion."""
+    for option in reversed((
+            click.option('--rebuild-provider', default=None, type=_ProviderChoice(),
+                         help='Provider of the model that rebuilds pages (takes images; default copilot)'),
+            click.option('--rebuild-model', default=None,
+                         help='Model that rebuilds pages (takes images; with only a new provider: its default)'),
+            click.option('--rebuild-effort', default=None, help='Its reasoning effort'),
+            click.option('--check-provider', default=None, type=_ProviderChoice(),
+                         help='Provider of the model that checks pages (default copilot)'),
+            click.option('--check-model', default=None, help='Model that checks pages (another vendor)'),
+            click.option('--check-effort', default=None, help='Its reasoning effort'))):
+        command = option(command)
+    return command
+
+
+@cli.command()
+@click.argument('pdf_file', type=click.Path(exists=True, dir_okay=False))
+@click.option('--output', '-o', 'out', default=None, type=click.Path(dir_okay=False),
+              help='EPUB to write (default: beside the work directory, <name>.epub)')
+@click.option('--work', 'work_dir', default=None, type=click.Path(file_okay=False),
+              help='Work directory (default: pdf-work/<sanitised file name>/)')
+@click.option('--from', 'from_step', default=None, type=click.Choice(_PDF_STEPS),
+              help='Run again from this step (pages: only the pages that need it)')
+@click.option('--redo', default=None, help='Pages to convert again, e.g. 12,45-47 (also edited/approved ones)')
+@click.option('--pages', default=None, help='Page range A-B (a test run) or "all"; stored')
+@_page_model_options
+@click.option('--workers', '-w', type=click.IntRange(1, 20), default=None, help='Pages at a time (default 6)')
+@click.option('--timeout', type=click.IntRange(30, 3600), default=None, help='Seconds per call (default 900)')
+@click.option('--dpi', type=click.IntRange(50, 600), default=None, help='Page image resolution (default 200)')
+@click.option('--figure-dpi', type=click.IntRange(50, 600), default=None, help='Rendered figures (default 300)')
+@click.option('--toc-pages', default=None, help='Contents pages A-B (PDF pages) or "auto"')
+@click.option('--title', default=None, help='Book title (default: PDF metadata, else the first heading)')
+@click.option('--author', default=None, help='Author (default: PDF metadata)')
+@click.option('--diff-list/--no-diff-list', default=None, help='Give the check the word-difference list (default on)')
+@click.option('--init', 'then_init', is_flag=True, default=False, help='Then create a translation project (init)')
+@click.option('--project', 'as_project', is_flag=True, default=False,
+              help='Convert as a project projects/<name>/ (conversion stage, then generate; a second run resumes)')
+@click.option('--review', 'stop_at_review', is_flag=True, default=False,
+              help='With --project: stop when the pages are done (stage review), do not generate')
+@click.pass_context
+def pdf2epub(ctx, pdf_file, out, work_dir, from_step, redo, pages, workers, timeout, dpi, figure_dpi,
+             toc_pages, title, author, diff_list, then_init, as_project, stop_at_review, **page_models):
+    """Convert a PDF into an EPUB (the models read the page images).
+
+    Every step writes into the work directory and is skipped when its output
+    is current, so a stopped run resumes. Settings are stored there
+    (settings.json) and reused; a flag changes them.
+
+    With --project the book becomes a translation project: the work
+    directory is projects/<name>/conversion/, and when the pages are done
+    the EPUB is generated into the project (as init), ready to translate.
+    """
+    from src.pdf import pipeline
+    from src.pdf.calls import RunStopped
+    from src.pdf.settings import SettingError, parse_pages, parse_range
+
+    if stop_at_review and not as_project:
+        raise click.UsageError('--review needs --project')
+    if as_project:
+        given = [name for name, value in (('--output', out), ('--work', work_dir), ('--from', from_step),
+                                          ('--init', then_init)) if value]
+        if given:
+            raise click.UsageError(f'{", ".join(given)} cannot be used with --project')
+    base = _sanitize_name(os.path.splitext(os.path.basename(pdf_file))[0])
+    work_dir = work_dir or os.path.join('pdf-work', base)
+    try:
+        overrides = {
+            **page_models, 'workers': workers, 'timeout': timeout, 'dpi': dpi, 'figure_dpi': figure_dpi,
+            'toc_pages': parse_range(toc_pages), 'pages': parse_range(pages), 'title': title, 'author': author, 'diff_list': diff_list,
+        }
+        redo_pages = parse_pages(redo) if redo else set()
+    except SettingError as e:
+        raise click.UsageError(str(e))
+
+    def progress(message: str) -> None:
+        click.echo(message, err=True)
+
+    if as_project:
+        _pdf_project_run(pdf_file, os.path.join('projects', base), overrides, redo_pages, stop_at_review,
+                         progress)
+        return
+    click.echo(f"工作目錄：{work_dir}", err=True)
+    try:
+        result = pipeline.run(pdf_file, work_dir, out=out, from_step=from_step, redo=redo_pages,
+                              overrides=overrides, progress=progress)
+    except SettingError as e:
+        raise click.UsageError(str(e))
+    except pipeline.ConversionError as e:
+        click.echo(f"轉換停止：{e}")
+        sys.exit(1)
+    except RunStopped as e:
+        click.echo(f"轉換停止（{type(e.error).__name__}）：{e}")
+        click.echo("已完成的頁面都已保存；再執行一次同樣的指令即可接續。")
+        sys.exit(1)
+
+    _conversion_summary(result, "用 --redo 重做指定頁面")
+    click.echo(f"EPUB：{result.epub}")
+    if then_init:
+        ctx.invoke(init, epub_file=result.epub)
+
+
+def _conversion_summary(result, redo_hint: str) -> None:
+    pages_line = '，'.join(f'{k} {v}' for k, v in sorted(result.pages.items()))
+    click.echo(f"頁面：{pages_line}")
+    click.echo(f"書籍結構來源：{result.structure_source}")
+    if result.problems:
+        click.echo(f"組裝時的問題：{len(result.problems)} 項（見報告）")
+    if result.pages.get('failed') or result.pages.get('disputed'):
+        click.echo(f"有頁面失敗或有爭議：請看報告；{redo_hint}。")
+    click.echo(f"報告：{result.report}")
+
+
+class _pdf_errors:
+    """The conversion's errors as CLI messages: a refused setting is a usage
+    error (exit 2), anything else that stops it exits 1."""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, kind, e, _tb):
+        if e is None:
+            return False
+        from src.pdf import pipeline
+        from src.pdf.calls import RunStopped
+        from src.pdf.project import PdfProjectError
+        from src.pdf.settings import SettingError
+        if isinstance(e, SettingError):
+            raise click.UsageError(str(e)) from e
+        if isinstance(e, RunStopped):
+            click.echo(f"轉換停止（{type(e.error).__name__}）：{e}")
+            click.echo("已完成的頁面都已保存；再執行一次即可接續。")
+            sys.exit(1)
+        if isinstance(e, (pipeline.ConversionError, PdfProjectError, ProjectLockedError)):
+            click.echo(f"轉換停止：{e}" if isinstance(e, pipeline.ConversionError) else str(e))
+            sys.exit(1)
+        if isinstance(e, EPUBError):
+            click.echo(f"無法解析產生的 EPUB：{e}")
+            sys.exit(1)
+        return False
+
+
+def _pdf_project_run(pdf_file, project_dir, overrides, redo_pages, stop_at_review, progress) -> None:
+    """pdf2epub --project: create the project (or resume the one made from
+    this PDF), convert, then generate unless --review."""
+    from src.pdf import project as pdf_project
+
+    with _pdf_errors():
+        if pdf_project.is_pdf_project(project_dir):
+            if not pdf_project.same_pdf(project_dir, pdf_file):
+                click.echo(f"{project_dir} 是另一本 PDF 的專案；請改檔名或先刪除它。")
+                sys.exit(1)
+            click.echo(f"接續專案：{project_dir}", err=True)
+        else:
+            pdf_project.create(pdf_file, project_dir, overrides)
+            click.echo(f"專案已建立（轉換階段）：{project_dir}", err=True)
+        _pdf_convert(project_dir, redo_pages, None, overrides, stop_at_review, progress)
+
+
+def _pdf_convert(project_dir, redo_pages, note, overrides, stop_at_review, progress) -> None:
+    from src.pdf import project as pdf_project
+
+    with _pdf_errors():
+        result = pdf_project.convert(project_dir, redo=redo_pages, note=note, overrides=overrides,
+                                     progress=progress)
+        _conversion_summary(result, f"用 translate.py pdf redo -p {project_dir} 頁碼 重做")
+        if stop_at_review:
+            click.echo("轉換完成，停在審閱階段。看過報告後執行："
+                       f"translate.py pdf generate -p {project_dir}")
+            return
+        _pdf_generate(project_dir, progress)
+
+
+def _pdf_generate(project_dir, progress) -> None:
+    from src.pdf import project as pdf_project
+
+    with _pdf_errors():
+        _result, created = pdf_project.generate(project_dir, progress)
+    _report_created(created)
+    click.echo(f"專案已可翻譯：{project_dir}")
+    click.echo(f"使用 'python translate.py start -p {project_dir}' 開始翻譯")
+
+
+# --- PDF projects (conversion stage) ---
+
+def _pdf_project_dir(project: str) -> str:
+    from src.pdf import project as pdf_project
+    if not pdf_project.is_pdf_project(project):
+        click.echo(f"不是 PDF 專案：{project}（用 translate.py pdf2epub PDF --project 建立）")
+        sys.exit(1)
+    return project
+
+
+@cli.group()
+def pdf():
+    """A PDF project's conversion stage: status, convert, redo, generate."""
+
+
+@pdf.command('status')
+@click.option('--project', '-p', required=True, help='Project directory path')
+def pdf_status(project):
+    """Show the conversion: stage, pages by status, tokens, problems."""
+    from src.pdf import project as pdf_project
+    project_dir = _pdf_project_dir(project)
+    info = pdf_project.status(project_dir)
+    stages = {'converting': '轉換中（還有頁面要轉換）', 'review': '審閱（頁面已轉換，EPUB 尚未依最新內容產生）',
+              'generated': '已產生 EPUB（可翻譯）'}
+    click.echo(f"階段：{stages[info['stage']]}")
+    if info['pages'] is None:
+        click.echo("尚未開始轉換。")
+    else:
+        click.echo(f"頁數：{info['pages']}（範圍 {info['range'][0]}–{info['range'][1]}）")
+        click.echo("頁面：" + '，'.join(f'{k} {v}' for k, v in sorted(info['counts'].items())))
+    for key, label in (('disputed', '有爭議的頁面'), ('failed', '失敗的頁面')):
+        if info[key]:
+            click.echo(f"{label}：{', '.join(str(p) for p in info[key])}")
+    if info['structure']:
+        click.echo(f"書籍結構：{info['structure']}，{info['entries']} 個標題")
+    click.echo(f"呼叫：{info['calls']} 次，tokens {info['tokens_in']} in / {info['tokens_out']} out")
+    if info['problems']:
+        click.echo(f"上次組裝的問題：{len(info['problems'])} 項")
+        for page, message in info['problems']:
+            click.echo(f"  第 {page} 頁：{message}")
+    if info['translation_started']:
+        click.echo("翻譯已開始：轉換已鎖定。")
+    elif info['stage'] == 'converting':
+        click.echo(f"下一步：translate.py pdf convert -p {project_dir}")
+    elif info['stage'] == 'review':
+        click.echo(f"下一步：translate.py pdf generate -p {project_dir}")
+    else:
+        click.echo(f"下一步：translate.py start -p {project_dir}")
+
+
+@pdf.command('convert')
+@click.option('--project', '-p', required=True, help='Project directory path')
+@click.option('--review', 'stop_at_review', is_flag=True, default=False,
+              help='Stop when the pages are done (stage review), do not generate')
+@_page_model_options
+def pdf_convert(project, stop_at_review, **page_models):
+    """Convert the pages still to do (resume), then generate unless --review.
+    A changed model converts the pages again."""
+    def progress(message: str) -> None:
+        click.echo(message, err=True)
+    _pdf_convert(_pdf_project_dir(project), set(), None, page_models, stop_at_review, progress)
+
+
+@pdf.command('redo')
+@click.argument('pages')
+@click.option('--project', '-p', required=True, help='Project directory path')
+@click.option('--note', '-n', default=None, help='What to do better: goes to the rebuild of these pages only')
+def pdf_redo(pages, project, note):
+    """Convert PAGES again (e.g. 12,45-47; also edited/approved ones). Stops at review."""
+    from src.pdf.settings import SettingError, parse_pages
+    try:
+        redo_pages = parse_pages(pages)
+    except SettingError as e:
+        raise click.BadParameter(str(e), param_hint="'PAGES'") from e
+    if not redo_pages:
+        raise click.BadParameter('no page given', param_hint="'PAGES'")
+
+    def progress(message: str) -> None:
+        click.echo(message, err=True)
+    project_dir = _pdf_project_dir(project)
+    _pdf_convert(project_dir, redo_pages, note or None, None, True, progress)
+
+
+@pdf.command('generate')
+@click.option('--project', '-p', required=True, help='Project directory path')
+def pdf_generate(project):
+    """Generate the EPUB from the pages as they are and make the project translatable."""
+    def progress(message: str) -> None:
+        click.echo(message, err=True)
+    _pdf_generate(_pdf_project_dir(project), progress)
+
+
 @cli.command()
 @click.option('--project', '-p', default=None, help='Project directory path')
 def status(project):
@@ -710,6 +990,8 @@ def migrate(project_dir, dry_run):
     Writes nothing unless every chapter matches; keeps the previous
     project.json as project.schema1.json.
     """
+    if not os.path.isfile(os.path.join(project_dir, 'project.json')):
+        _pdf_not_generated(project_dir)
     try:
         report = migrate_project(project_dir, dry_run=dry_run)
     except (MigrationError, ProjectLockedError) as e:
@@ -740,6 +1022,7 @@ def validate(project_dir, mark_failed):
     migrate first), with or without the flag.
     """
     if not os.path.isfile(os.path.join(project_dir, 'project.json')):
+        _pdf_not_generated(project_dir)
         click.echo(f"找不到專案：{project_dir} 裡沒有 project.json。")
         sys.exit(1)
     lock = ProjectLock(project_dir)
@@ -1000,11 +1283,11 @@ def brief_set(text, project):
     click.echo("已設定書籍簡介。" if pm.data.brief else "已移除書籍簡介。")
 
 
-# --- Backend and model ---
+# --- Provider and model ---
 
 @cli.group()
 def model():
-    """Show or set the project's backend, model, reasoning effort and call timeout
+    """Show or set the project's provider, model, reasoning effort and call timeout
     (without translating)."""
 
 
@@ -1020,7 +1303,7 @@ def _model_lines(aliases) -> str:
 @model.command('show')
 @click.option('--project', '-p', default=None, help='Project directory path')
 def model_show(project):
-    """Show the project's backend, model, reasoning effort and call timeout."""
+    """Show the project's provider, model, reasoning effort and call timeout."""
     project_dir = _find_project(project)
     if not project_dir:
         click.echo("找不到專案。")
@@ -1028,7 +1311,7 @@ def model_show(project):
     pm = ProjectManager(project_dir)
     pm.load()
     settings = pm.call_settings()
-    click.echo(f"後端：{pm.data.backend or llm.default_backend().name}")
+    click.echo(f"供應商：{settings.provider}")
     click.echo(f"模型：{pm.data.model}")
     click.echo('可用模型：' + _model_lines(m['alias'] for m in available_models(pm.data.backend)))
     click.echo(f"推理強度：{effort_label(settings.effort)}")
@@ -1038,11 +1321,10 @@ def model_show(project):
 
 
 @model.command('set')
-@click.option('--backend', '-b', default=None, type=click.Choice(sorted(llm.BACKENDS)),
-              help="Backend; when it differs from the project's and --model is not given, "
-                   "that backend's default model is taken")
+@_provider_option("Model provider; when it differs from the project's and --model is not given, "
+                  "that provider's default model is taken")
 @click.option('--model', '-m', 'model_name', default=None,
-              help="Model: one of the backend's models")
+              help="Model: one of the provider's models")
 @click.option('--effort', '-e', default=None,
               help="Reasoning effort: one of the model's levels (model show lists them); "
                    "a stored level the new model does not take goes back to the default")
@@ -1051,10 +1333,10 @@ def model_show(project):
                    "for translation and glossary extract")
 @click.option('--project', '-p', default=None, help='Project directory path')
 def model_set(backend, model_name, effort, timeout, project):
-    """Set the backend, model, reasoning effort and/or call timeout used by
+    """Set the provider, model, reasoning effort and/or call timeout used by
     later runs and glossary extract."""
     if backend is None and model_name is None and effort is None and timeout is None:
-        raise click.UsageError("請指定 --backend/-b、--model/-m、--effort/-e 或 --timeout/-t（可合併）")
+        raise click.UsageError("請指定 --provider/-b、--model/-m、--effort/-e 或 --timeout/-t（可合併）")
     project_dir = _find_project(project)
     if not project_dir:
         click.echo("找不到專案。")
@@ -1068,7 +1350,7 @@ def model_set(backend, model_name, effort, timeout, project):
     except ProjectLockedError as e:
         click.echo(str(e))
         sys.exit(1)
-    click.echo(f"已設定模型：{pm.data.model}（{pm.data.backend or llm.default_backend().name}）")
+    click.echo(f"已設定模型：{pm.data.model}（{pm.call_settings().provider}）")
     click.echo(_settings_line(pm))
 
 
@@ -1082,7 +1364,7 @@ def model_set(backend, model_name, effort, timeout, project):
 @click.option('--json', 'as_json', is_flag=True, default=False, help='Print the numbers as JSON')
 def stats(project, since, run_id, as_json):
     """Summarize the project's event record (log/events.jsonl): model calls,
-    retries, failures, durations and tokens per backend/model/effort, and runs."""
+    retries, failures, durations and tokens per provider/model/effort, and runs."""
     project_dir = _find_project(project)
     if not project_dir:
         click.echo("找不到專案。")
@@ -1100,9 +1382,12 @@ def stats(project, since, run_id, as_json):
 
 
 def _find_project(project_dir: str | None) -> str | None:
-    """Find a project directory. If none specified, look in projects/."""
+    """Find a project directory. If none specified, look in projects/. A
+    PDF project whose EPUB is not generated yet stops with its stage."""
     if project_dir:
         pm = ProjectManager(project_dir)
+        if not pm.exists():
+            _pdf_not_generated(project_dir)
         return project_dir if pm.exists() else None
 
     projects_dir = 'projects'
@@ -1116,6 +1401,21 @@ def _find_project(project_dir: str | None) -> str | None:
             if pm.exists():
                 return candidate
     return None
+
+
+
+def _pdf_not_generated(project_dir: str) -> None:
+    """A PDF project still converting or in review has no project.json yet:
+    say so (exit 1) instead of 'no project'. Nothing for any other
+    directory, nor for a PDF project whose EPUB is generated."""
+    from src.pdf import project as pdf_project
+    stage = pdf_project.stage(project_dir)
+    if stage is None or stage == 'generated':
+        return
+    step = (f"translate.py pdf convert -p {project_dir}" if stage == 'converting'
+            else f"translate.py pdf generate -p {project_dir}")
+    click.echo(f"這是 PDF 專案，還在轉換階段（{stage}），尚未產生可翻譯的 EPUB。下一步：{step}")
+    sys.exit(1)
 
 
 if __name__ == '__main__':

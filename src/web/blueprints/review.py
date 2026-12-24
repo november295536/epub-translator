@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 import logging
 import os
-from flask import Blueprint, render_template, request, jsonify, current_app
+from flask import Blueprint, request, jsonify, current_app
 
 from dataclasses import asdict
 
@@ -19,6 +19,8 @@ from src.core.translator import (
     record_failure_log, remove_failure_log, translate_segment,
 )
 from src.glossary.glossary_manager import GlossaryManager, load_glossary
+from src.pdf import project as pdf_project
+from src.web import views
 from src.web.tasks import TaskManager, setup_project_logging, teardown_project_logging
 
 logger = logging.getLogger(__name__)
@@ -44,12 +46,23 @@ def get_pm(project_name: str) -> ProjectManager:
 
 @review_bp.route('/project/<project_name>/review')
 def index(project_name: str):
-    """Show review index with chapter list; with ?issues=1, every segment
-    that has issues."""
+    """Show the chapter to go on with; with ?issues=1, every segment of the
+    book that has issues."""
     pm = get_pm(project_name)
-    issues_only = _issues_only()
-    return _render(pm, project_name, segments=with_issues(pm.data.segments) if issues_only else None,
-                   issues_only=issues_only)
+    if _issues_only():
+        return _render(pm, project_name, segments=with_issues(pm.data.segments), issues_only=True)
+    chapter_id = next_chapter(views.chapters(pm))
+    return _render(pm, project_name, segments=pm.get_segments_by_chapter(chapter_id) if chapter_id else [],
+                   issues_only=False, current_chapter=chapter_id)
+
+
+def next_chapter(chapters: list[dict]) -> str | None:
+    """The first chapter with issues, else the first not fully approved,
+    else the first."""
+    found = (next((c for c in chapters if c['issues']), None)
+             or next((c for c in chapters if c['reviewed'] < c['total'] - c['passthrough']), None)
+             or next(iter(chapters), None))
+    return found and found['chapter_id']
 
 
 @review_bp.route('/project/<project_name>/review/chapter/<chapter_id>')
@@ -73,16 +86,12 @@ def with_issues(segments: list) -> list:
 
 
 def _render(pm: ProjectManager, project_name: str, **page):
-    return render_template('project/review.html',
-                           project_name=project_name,
-                           title=pm.data.title,
-                           author=pm.data.author,
-                           progress=pm.get_progress(),
-                           chapters=pm.get_chapters(),
-                           issue_count=len(with_issues(pm.data.segments)),
-                           issue_kinds=ISSUE_KINDS,
-                           active_tab='review',
-                           **page)
+    chapters = views.chapters(pm)
+    current = next((c for c in chapters if c['chapter_id'] == page.get('current_chapter')), None)
+    return views.project_page('project/review.html', project_name, pm, 'review',
+                              chapters=chapters, chapter=current,
+                              chapter_titles={c['chapter_id']: c['title'] for c in chapters},
+                              issue_kinds=ISSUE_KINDS, **page)
 
 
 def transaction(project_name: str):
@@ -108,6 +117,9 @@ def update_segment(project_name: str, segment_id: str):
             seg = pm._find(segment_id)
             if seg.passthrough:
                 return _passthrough_refused()
+            refused = pdf_project.translation_refused(pm.project_dir)   # a stale PDF project
+            if refused:
+                return jsonify({'error': refused}), 409
             gm = _glossary(pm.project_dir)
             issues = []
             if data['text'].strip():  # an empty text clears the translation
@@ -182,6 +194,9 @@ def approve_segment(project_name: str, segment_id: str):
             seg = pm._find(segment_id)
             if seg.passthrough:
                 return _passthrough_refused()
+            refused = pdf_project.translation_refused(pm.project_dir)   # a stale PDF project
+            if refused:
+                return jsonify({'error': refused}), 409
             approved = text or seg.translated_text
             if not approved.strip():
                 return jsonify({'error': '沒有譯文可以核可'}), 422
@@ -212,6 +227,9 @@ def retranslate_segment(project_name: str, segment_id: str):
         seg = next((s for s in pm.data.segments if s.segment_id == segment_id), None)
         if not seg:
             return jsonify({'error': f'Segment {segment_id} not found'}), 404
+        refused = pdf_project.translation_refused(pm.project_dir)   # a stale PDF project
+        if refused:
+            return jsonify({'error': refused}), 409
         revision = seg.revision
         source = (seg.html, seg.text)  # a replaced project has other text
         if seg.passthrough:
@@ -243,13 +261,20 @@ def retranslate_segment(project_name: str, segment_id: str):
                 segment_result(events, segment_id, outcome, 'dropped', 'project_replaced')
                 end = {'state': 'completed', 'dropped': 1}
                 return jsonify({'error': '專案已在翻譯期間被重新建立，未套用新譯文'}), 409
+            refused = pdf_project.translation_refused(pm.project_dir)   # converted meanwhile
+            if refused:
+                segment_result(events, segment_id, outcome, 'dropped', 'project_replaced')
+                end = {'state': 'completed', 'dropped': 1}
+                return jsonify({'error': refused}), 409
             if not pm.apply_outcome(segment_id, outcome, revision=revision):
                 segment_result(events, segment_id, outcome, 'dropped', 'edited_during_call')
                 end = {'state': 'completed', 'dropped': 1}
                 return jsonify({'error': '段落已在翻譯期間被編輯，未套用新譯文'}), 409
+            failed = outcome.status == SegmentStatus.FAILED
+            if not failed:   # as an edit: an older result of a running task is dropped
+                current.revision += 1
             pm.save()
             segment_result(events, segment_id, outcome)
-            failed = outcome.status == SegmentStatus.FAILED
             end = {'state': 'completed', 'translated': int(not failed), 'failed': int(failed)}
             record_failure_log(_log_dir(pm), segment_id, outcome)
             # the stored issues: a failure keeps the old text and status

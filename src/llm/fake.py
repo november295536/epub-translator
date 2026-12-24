@@ -5,7 +5,7 @@ from __future__ import annotations
 import threading
 from typing import Callable, List, Optional
 
-from src.llm.base import Capabilities, LLMRequest, LLMResponse, ModelInfo
+from src.llm.base import Capabilities, Image, LLMRequest, LLMResponse, ModelInfo
 
 
 class FakeBackendExhausted(BaseException):
@@ -17,18 +17,18 @@ class FakeBackendExhausted(BaseException):
 class FakeBackend:
     """Answers each call with the next scripted reply, or with
     `responder(request)` when given. A reply that is an exception is raised.
-    Every request is recorded in `requests`. A call after the last scripted
-    reply raises FakeBackendExhausted and is recorded in `overcalls` (class
+    Every request is recorded in `requests`, its images also in `images`.
+    A call after the last scripted reply raises FakeBackendExhausted and is recorded in `overcalls` (class
     level: a test fixture checks it also for calls in worker threads)."""
 
     overcalls: List[LLMRequest] = []
 
     name = 'fake'
+    label = 'Fake'
     default_model = 'fake-model'
-    auth_hint = 'fake: sign in again'
     capabilities = Capabilities(
         separate_system=True, multi_turn=True, reports_usage=True,
-        sampling_params=True, suggested_concurrency=4,
+        sampling_params=True, suggested_concurrency=4, images=True,
     )
 
     # A reply is a str, an LLMResponse or an exception to raise
@@ -37,15 +37,17 @@ class FakeBackend:
         self.replies = list(replies or [])
         self.responder = responder
         self.requests: List[LLMRequest] = []
+        self.images: List[Image] = []  # of every request, in call order
         self._lock = threading.Lock()
 
     def list_models(self) -> List[ModelInfo]:
-        return [ModelInfo('fake-model', 'Fake', '')]
+        return [ModelInfo('fake-model', 'Fake', '', images=True)]
 
     def complete(self, request: LLMRequest,
                  cancel: threading.Event) -> LLMResponse:
         with self._lock:
             self.requests.append(request)
+            self.images.extend(request.images)
             if self.responder is None:
                 if not self.replies:
                     FakeBackend.overcalls.append(request)

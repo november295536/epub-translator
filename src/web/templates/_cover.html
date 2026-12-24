@@ -1,0 +1,6 @@
+{# A thread-bound book. `cover`: views.cover() #}
+{% macro book_cover(cover) %}
+<div class="cover cloth-{{ cover.cloth }}" aria-hidden="true">
+    <span class="cover-label{% if cover.vertical %} vertical{% endif %}">{{ cover.title }}</span>
+</div>
+{% endmacro %}

@@ -1,224 +1,240 @@
 {% extends "base.html" %}
 
-{% block title %}新增專案 - EPUB 智能翻譯系統{% endblock %}
+{% from "_model_choice.html" import model_choice, page_model_choice %}
+
+{% block title %}新增一本書 - 書籍翻譯{% endblock %}
+{% block page_class %}page-narrow{% endblock %}
 
 {% block content %}
-<div class="page-header">
-    <h1>新增專案</h1>
-    <a href="/" class="btn btn-secondary">返回列表</a>
-</div>
-
-<div class="upload-container" x-data="uploadManager()">
-    <!-- Upload area -->
-    <div class="upload-area"
-         x-show="!metadata"
-         :class="{ 'drag-over': isDragging, 'has-file': file }"
-         @dragover.prevent="isDragging = true"
-         @dragleave.prevent="isDragging = false"
-         @drop.prevent="handleDrop($event)">
-
-        <template x-if="!file && !uploading">
-            <div class="upload-prompt">
-                <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="#999" stroke-width="1.5">
-                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-                    <polyline points="17 8 12 3 7 8"></polyline>
-                    <line x1="12" y1="3" x2="12" y2="15"></line>
-                </svg>
-                <p>拖放 EPUB 檔案到這裡</p>
-                <p class="upload-hint">或</p>
-                <label class="btn btn-primary">
-                    選擇檔案
-                    <input type="file" accept=".epub" @change="handleFileSelect($event)" hidden>
-                </label>
-            </div>
-        </template>
-
-        <template x-if="uploading">
-            <div class="upload-progress">
-                <div class="spinner-large"></div>
-                <p>正在上傳並解析...</p>
-            </div>
-        </template>
-
-        <template x-if="file && !uploading && !metadata">
-            <div class="upload-progress">
-                <div class="spinner-large"></div>
-                <p>正在分析 EPUB 檔案...</p>
-            </div>
-        </template>
+<div x-data="newBook()">
+    {# No book yet: choose one #}
+    <div x-show="!book">
+        <h1>新增一本書</h1>
+        <label class="drop" :class="{ 'is-over': over, 'is-busy': busy }"
+               @dragover.prevent="over = true" @dragleave.prevent="over = false"
+               @drop.prevent="over = false; take($event.dataTransfer.files[0])">
+            <span class="drop-text">
+                <strong x-text="busy ? '正在讀取這本書…' : '把一本英文書拖進來'">把一本英文書拖進來</strong>
+                <span>EPUB 直接開始翻譯；PDF（含掃描檔）會先轉成 EPUB，再接著翻譯。</span>
+            </span>
+            <input type="file" class="sr-only" :accept="Object.keys(BOOK_TYPES).join(',')" :disabled="busy"
+                   @change="take($event.target.files[0]); $event.target.value = ''">
+            <span class="btn btn-primary">選擇檔案</span>
+        </label>
+        <p class="notice" role="alert" x-show="error" x-text="error" x-cloak></p>
+        <p><a href="/">回書架</a></p>
     </div>
 
-    <!-- Metadata preview -->
-    <template x-if="metadata">
-        <div class="metadata-preview card">
-            <div class="card-header">
-                <h3>書籍資訊</h3>
+    <template x-if="book">
+        <div class="new-book">
+            <div class="new-side">
+                <div class="cover cover-large cloth-0" aria-hidden="true">
+                    <span class="cover-label" :class="{ vertical: /[\u3400-\u9fff]/.test(title) }" x-text="title || book.project_name"></span>
+                </div>
+                <div class="muted new-file">
+                    <span x-text="book.filename + '，' + fileSize(book.size)"></span><br>
+                    {# what the file holds, by kind (see the settings below) #}
+                    <template x-if="book.kind === 'epub'">
+                        <span x-text="book.chapters + ' 章，約 ' + book.word_count.toLocaleString() + ' 字'"></span>
+                    </template>
+                    <template x-if="book.kind === 'pdf'">
+                        <span x-text="`${book.pages} 頁，${book.has_text ? '有文字層' : '掃描檔，沒有文字層'}，${book.has_outline ? '有書籤' : '沒有書籤'}`"></span>
+                    </template>
+                </div>
+                <button type="button" class="btn btn-quiet" @click="reset()" :disabled="creating">換一個檔案</button>
             </div>
-            <div class="card-body">
-                <div class="metadata-grid">
-                    <div class="metadata-item">
-                        <span class="metadata-label">書名</span>
-                        <span class="metadata-value" x-text="metadata.title"></span>
-                    </div>
-                    <div class="metadata-item">
-                        <span class="metadata-label">作者</span>
-                        <span class="metadata-value" x-text="metadata.author"></span>
-                    </div>
-                    <div class="metadata-item">
-                        <span class="metadata-label">章節數</span>
-                        <span class="metadata-value" x-text="metadata.chapters + ' 章'"></span>
-                    </div>
-                    <div class="metadata-item">
-                        <span class="metadata-label">預估字數</span>
-                        <span class="metadata-value" x-text="metadata.word_count.toLocaleString() + ' 字'"></span>
-                    </div>
-                </div>
+            <form class="new-form" @submit.prevent="createProject()">
+                <h1>新增一本書</h1>
 
-                <div class="form-group" x-show="metadata.project_exists">
-                    <div class="alert alert-warning">
-                        <strong>注意：</strong>同名專案已存在，建立新專案將會覆蓋現有資料。
+                {# One block per kind of book #}
+                <template x-if="book.kind === 'epub'">
+                    <div class="new-options">
+                        <dl class="facts">
+                            <div><dt>書名</dt><dd class="book-text" x-text="book.title"></dd></div>
+                            <div><dt>作者</dt><dd x-text="book.author"></dd></div>
+                        </dl>
+                        {{ model_choice('choice', 'translation', '翻譯模型') }}
+                        <p class="muted">建立之後會先停在翻譯頁：可以寫書籍簡介、整理術語表，再開始翻譯。模型之後也能換。</p>
+                        <p class="notice" x-show="book.project_exists">
+                            <b>書架上已經有同名的書</b>建立之後會取代它，原有的譯文會消失。
+                        </p>
                     </div>
+                </template>
+                <template x-if="book.kind === 'pdf'">
+                    <div class="new-options">
+                        <div class="field-row">
+                            <div class="field"><label for="book-title">書名</label>
+                                <input id="book-title" type="text" x-model="title" placeholder="沒填就用書裡的標題"></div>
+                            <div class="field"><label for="book-author">作者</label>
+                                <input id="book-author" type="text" x-model="author"></div>
+                        </div>
+                        <div class="notice" x-show="book.project_exists">
+                            <p><b>書架上已經有同名的書</b>請換一個專案名稱（英文字母、數字和連字號）。</p>
+                            <div class="field"><label for="project-name">專案名稱</label>
+                                <input id="project-name" type="text" x-model="projectName"></div>
+                        </div>
+                        <fieldset class="choices">
+                            <legend>轉換完之後</legend>
+                            <label class="choice">
+                                <input type="radio" name="after" value="review" x-model="after">
+                                <span><b>停下來讓我校對</b><span class="muted">先看有疑問的頁，再決定何時翻譯</span></span>
+                            </label>
+                            <label class="choice">
+                                <input type="radio" name="after" value="translate" x-model="after">
+                                <span><b>直接翻譯到完</b><span class="muted">不停下來；只有轉換失敗的頁會先問你</span></span>
+                            </label>
+                        </fieldset>
+                        <template x-if="after === 'translate'">
+                            <div>{{ model_choice('choice', 'translation', '翻譯模型') }}
+                                <p class="field-note">開始翻譯後，頁面和結構就不能再改。</p></div>
+                        </template>
+                        <details class="more">
+                            <summary>轉換設定</summary>
+                            <p class="muted">預設值已經是效果最好的組合，通常不用改。</p>
+                            {{ page_model_choice() }}
+                            <div class="field-row">
+                                <div class="field"><label for="pages">頁面範圍</label>
+                                    <input id="pages" type="text" x-model="settings.pages" :placeholder="'全部（1-' + book.pages + '）'"></div>
+                                <div class="field"><label for="toc-pages">目錄所在頁</label>
+                                    <input id="toc-pages" type="text" x-model="settings.toc_pages"
+                                           :placeholder="book.has_outline ? '自動（使用 PDF 書籤）' : '自動，或填 7-9'"></div>
+                                <div class="field"><label for="workers">同時處理（頁）</label>
+                                    <input id="workers" type="number" min="1" :max="workersMax" x-model.number="settings.workers"></div>
+                            </div>
+                        </details>
+                    </div>
+                </template>
+                <p class="notice" role="alert" x-show="error"><b>沒有建立</b><span x-text="error"></span></p>
+                <div class="button-row">
+                    <button type="submit" class="btn btn-primary" :disabled="creating"
+                            x-text="creating ? '建立中…' : submitLabel()">建立</button>
+                    <a href="/" class="btn btn-quiet">取消</a>
                 </div>
-
-                <div class="form-actions">
-                    <button class="btn btn-secondary" @click="reset()">取消</button>
-                    <button class="btn btn-primary" @click="createProject()" :disabled="creating">
-                        <span x-show="!creating">建立專案</span>
-                        <span x-show="creating" class="spinner"></span>
-                        <span x-show="creating">建立中...</span>
-                    </button>
-                </div>
-            </div>
-        </div>
-    </template>
-
-    <!-- Error display -->
-    <template x-if="error">
-        <div class="alert alert-error">
-            <strong>錯誤：</strong><span x-text="error"></span>
-            <button class="btn btn-secondary btn-small" @click="reset()">重試</button>
+            </form>
         </div>
     </template>
 </div>
+{% endblock %}
 
+{% block scripts %}
+<script src="{{ url_for('static', filename='upload.js') }}"></script>
+<script src="{{ url_for('static', filename='models.js') }}"></script>
 <script>
-function uploadManager() {
+function newBook() {
     return {
-        isDragging: false,
-        file: null,
-        uploading: false,
-        metadata: null,
+        over: false,
+        busy: false,
         creating: false,
-        error: null,
-        uploadedPath: null,
+        error: '',
+        book: null,  // {kind, path, filename, size, ...the file's metadata}
+        title: '',
+        choice: modelChoice({{ providers|tojson }}, {{ translation_default|tojson }}),
+        // the rest: a PDF's options
+        author: '',
+        projectName: '',
+        after: 'review',
+        roles: null,  // the models that convert pages (a pageModels)
+        workersMax: 20,
+        settings: {},
 
-        handleDrop(e) {
-            this.isDragging = false;
-            const files = e.dataTransfer.files;
-            if (files.length > 0) {
-                this.processFile(files[0]);
-            }
+        init() {
+            // uploaded on the shelf already
+            const uploaded = sessionStorage.getItem('uploadedBook');
+            sessionStorage.removeItem('uploadedBook');
+            if (uploaded) this.open(async () => JSON.parse(uploaded));
         },
 
-        handleFileSelect(e) {
-            const files = e.target.files;
-            if (files.length > 0) {
-                this.processFile(files[0]);
-            }
+        take(file) {
+            if (file) this.open(() => uploadBook(file));
         },
 
-        async processFile(file) {
-            if (!file.name.endsWith('.epub')) {
-                this.error = '請選擇 EPUB 檔案';
-                return;
-            }
-
-            const maxSize = 50 * 1024 * 1024; // 50MB
-            if (file.size > maxSize) {
-                this.error = '檔案過大，上限為 50MB';
-                return;
-            }
-
-            this.file = file;
-            this.error = null;
-            this.uploading = true;
-
+        // Get the uploaded file, then read what it is
+        async open(upload) {
+            if (this.busy) return;
+            this.busy = true;
+            this.error = '';
             try {
-                // Upload file
-                const formData = new FormData();
-                formData.append('file', file);
-
-                const uploadResponse = await fetch('/api/upload', {
-                    method: 'POST',
-                    body: formData
-                });
-
-                if (!uploadResponse.ok) {
-                    const data = await uploadResponse.json();
-                    throw new Error(data.error || '上傳失敗');
-                }
-
-                const uploadData = await uploadResponse.json();
-                this.uploadedPath = uploadData.path;
-
-                // Get metadata
-                const metadataResponse = await fetch('/api/epub/metadata', {
+                const uploaded = await upload();
+                const res = await fetch('/api/epub/metadata', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ path: this.uploadedPath })
+                    body: JSON.stringify({ path: uploaded.path }),
                 });
-
-                if (!metadataResponse.ok) {
-                    const data = await metadataResponse.json();
-                    throw new Error(data.error || '無法解析 EPUB');
-                }
-
-                this.metadata = await metadataResponse.json();
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) throw new Error(data.error || '無法讀取這個檔案');
+                if (data.kind === 'pdf') await this.loadModels();
+                this.title = data.title || '';
+                this.author = data.author || '';
+                this.projectName = data.project_name;
+                this.book = { ...uploaded, ...data };
             } catch (e) {
                 this.error = e.message;
-                this.file = null;
             } finally {
-                this.uploading = false;
+                this.busy = false;
             }
+        },
+
+        async loadModels() {
+            const res = await fetch('/api/conversion/models');
+            if (!res.ok) throw new Error('無法讀取轉換用的模型');
+            const data = await res.json();
+            this.roles = pageModels(data.providers, data.defaults, data.defaults);
+            this.workersMax = data.workers_max;
+            this.settings = { workers: data.defaults.workers, pages: '', toc_pages: '' };
+        },
+
+        submitLabel() {
+            if (this.book.kind === 'pdf') return '開始轉換';
+            return this.book.project_exists ? '取代並建立' : '建立';
+        },
+
+        // The body of the request that makes the project
+        request() {
+            if (this.book.kind === 'epub') return { epub_path: this.book.path, translation: this.choice.value() };
+            const { pages, toc_pages, workers } = this.settings;
+            return {
+                epub_path: this.book.path,
+                project_name: this.projectName,
+                after: this.after,
+                // an empty field is the default
+                settings: { ...pageSettings(this.roles), title: this.title, author: this.author, workers: workers || null,
+                            pages: pages.trim() || null, toc_pages: toc_pages.trim() || null },
+                ...(this.after === 'translate' ? { translation: this.choice.value() } : {}),
+            };
         },
 
         async createProject() {
+            if (this.creating) return;
             this.creating = true;
-            this.error = null;
-
+            this.error = '';
             try {
-                const response = await fetch('/api/projects', {
+                const res = await fetch('/api/projects', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ epub_path: this.uploadedPath })
+                    body: JSON.stringify(this.request()),
                 });
-
-                if (!response.ok) {
-                    const data = await response.json();
-                    throw new Error(data.error || '建立專案失敗');
-                }
-
-                const data = await response.json();
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) throw new Error(data.error || '建立專案失敗');
                 if (data.unparsed_chapters && data.unparsed_chapters.length) {
                     alert('以下章節無法解析，未分段，將以原文保留：\n' + data.unparsed_chapters.join('\n'));
                 }
                 window.location.href = '/project/' + data.name;
             } catch (e) {
                 this.error = e.message;
-            } finally {
                 this.creating = false;
             }
         },
 
+        fileSize(bytes) {
+            return bytes < 1024 * 1024 ? Math.ceil(bytes / 1024) + ' KB'
+                : (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+        },
+
         reset() {
-            this.file = null;
-            this.uploading = false;
-            this.metadata = null;
-            this.creating = false;
-            this.error = null;
-            this.uploadedPath = null;
-        }
-    }
+            this.book = null;
+            this.error = '';
+        },
+    };
 }
 </script>
 {% endblock %}

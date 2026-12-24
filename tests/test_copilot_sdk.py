@@ -18,8 +18,8 @@ from src.llm.base import (
     AuthError, BackendUnavailableError, CancelledError, LLMRequest, Message, RateLimitError,
     RefusalError, TransientError,
 )
-from src.llm.cli import SYSTEM_PROMPT
-from src.llm.copilot_cli import AUTH_HINT, EFFORT_REJECTED_MESSAGE, MODELS, CopilotCLI
+from src.llm.common import SYSTEM_PROMPT
+from src.llm.copilot_models import AUTH_HINT, DEFAULT_MODEL, EFFORT_REJECTED_MESSAGE, MODELS
 from src.llm.copilot_sdk import CopilotSDK
 
 # Imported at collection, before conftest's guard replaces it
@@ -62,8 +62,8 @@ class FakeSession:
         for handler in self.handlers:
             handler(event)
 
-    async def send_and_wait(self, prompt, timeout):
-        self.prompt, self.timeout = prompt, timeout
+    async def send_and_wait(self, prompt, timeout, **kwargs):
+        self.prompt, self.timeout, self.kwargs = prompt, timeout, kwargs
         self._stop = asyncio.Event()
         self.sent.set()
         return await self.client.respond(self, prompt)
@@ -150,28 +150,28 @@ async def _forever(session, prompt):
 class TestRegistration:
 
     def test_backend_for(self):
-        backend = llm.backend_for('copilot-sdk')
+        backend = llm.backend_for('copilot')
         assert isinstance(backend, CopilotSDK)
-        assert llm.BACKENDS['copilot-sdk'] is CopilotSDK
+        assert llm.BACKENDS['copilot'] is CopilotSDK
 
-    def test_models_are_copilot_clis(self):
+    def test_models(self):
         backend = CopilotSDK()
         assert backend.list_models() == MODELS
         assert all(a is b for a, b in zip(backend.list_models(), MODELS))
-        assert backend.default_model == CopilotCLI.default_model == 'claude-sonnet-5.5'
-        assert backend.auth_hint == AUTH_HINT
+        assert backend.default_model == DEFAULT_MODEL == 'gpt-6.2-sol'
+        assert (backend.name, backend.label) == ('copilot', 'Copilot')
 
     def test_other_backends_work_without_the_sdk(self):
         """The SDK is imported only when a client is made."""
         code = ("import sys; sys.modules['copilot'] = None\n"
                 "from src.llm import BACKENDS, backend_for\n"
-                "print(sorted(BACKENDS), backend_for('claude-cli').name,"
-                " backend_for('copilot-sdk').name)")
+                "print(sorted(BACKENDS), backend_for('claude').name,"
+                " backend_for('copilot').name)")
         result = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True,
                                 cwd=ROOT)
         assert result.returncode == 0, result.stderr
-        assert result.stdout.split() == ["['claude-cli',", "'copilot-cli',", "'copilot-sdk']",
-                                         'claude-cli', 'copilot-sdk']
+        assert result.stdout.split() == ["['claude',", "'copilot']",
+                                         'claude', 'copilot']
 
 
 class TestNewClient:
@@ -275,6 +275,17 @@ class TestComplete:
         client._respond = two_calls
         usage = CopilotSDK().complete(_req(), threading.Event()).usage
         assert (usage.input_tokens, usage.output_tokens) == (9, 3)
+        assert usage.cache_read is None and usage.cache_write is None  # not reported is not 0
+
+        async def cached(session, prompt):
+            session.emit(_event('assistant.usage', input_tokens=9, output_tokens=1,
+                                cache_read_tokens=0, cache_write_tokens=6))
+            session.emit(_event('assistant.usage', input_tokens=9, output_tokens=1,
+                                cache_read_tokens=5, cache_write_tokens=None))
+            return _event('assistant.message', content='X')
+        client._respond = cached
+        usage = CopilotSDK().complete(_req(), threading.Event()).usage
+        assert (usage.input_tokens, usage.cache_read, usage.cache_write) == (18, 5, 6)
         client._respond = none
         response = CopilotSDK().complete(_req(), threading.Event())
         assert response.text == '' and response.usage is None
@@ -611,7 +622,7 @@ class TestNothingCutShort:
         """The reply is there (the wait for it is long, the fake answers at
         once), but the clock says the deadline passed: refused."""
         monkeypatch.setattr(copilot_sdk, 'POLL_SECONDS', WAIT)
-        clock = iter([0.0, 0.0])
+        clock = iter([0.0, 0.0, 0.0])  # entry, before submitting, the result
         monkeypatch.setattr(copilot_sdk, 'time', SimpleNamespace(
             monotonic=lambda: next(clock, 1000.0)))
         started = time.monotonic()
@@ -773,7 +784,7 @@ class TestRoundTwo:
         session_id = client.sessions[0].session_id
         warnings = [r for r in caplog.records if r.name == 'src.llm.copilot_sdk']
         assert [r.levelname for r in warnings] == ['WARNING']
-        assert warnings[0].getMessage() == (f'copilot-sdk: session {session_id} not deleted; '
+        assert warnings[0].getMessage() == (f'copilot: session {session_id} not deleted; '
                                             'its folder in ~/.copilot/session-state/ is left')
 
     def test_failed_delete_after_failed_creation_not_logged(self, client, monkeypatch, caplog):
@@ -988,7 +999,7 @@ class TestErrors:
         client.authenticated = False
         with pytest.raises(AuthError) as e:
             CopilotSDK().complete(_req(), threading.Event())
-        assert AUTH_HINT in str(e.value) and CopilotSDK().auth_hint == AUTH_HINT
+        assert AUTH_HINT in str(e.value)
         assert client.sessions == []
         # Checked again until it succeeds, then once per client
         client.authenticated = True

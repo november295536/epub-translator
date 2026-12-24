@@ -1,198 +1,122 @@
 {% extends "project/layout.html" %}
 
-{% block tab_content %}
+{% from "_model_choice.html" import model_choice %}
+
+{% block content %}
 <div x-data="translationController()">
-    <!-- Control Panel -->
-    <div class="card" style="margin-bottom: 1.5rem;">
-        <div class="card-header" style="display: flex; justify-content: space-between; align-items: center;">
-            <h3 style="margin: 0; font-size: 1rem;">翻譯控制</h3>
-            <div class="header-actions">
-                <template x-if="state === 'idle' || state === 'completed' || state === 'failed' || state === 'stopped'">
-                    <button class="btn btn-primary" @click="startTranslation()" :disabled="starting">
-                        <template x-if="starting">
-                            <span class="spinner"></span>
-                        </template>
-                        開始翻譯
-                    </button>
+<div class="with-aside">
+    <div class="aside-main">
+        <div class="page-head">
+            <div>
+                <h2 x-text="headline()">翻譯</h2>
+                <p class="muted" x-text="summary()"></p>
+            </div>
+            <div class="button-row">
+                <button class="btn" @click="startTranslation(true)" :disabled="starting"
+                        :class="pendingCount() ? 'btn-outline' : 'btn-primary'"
+                        x-show="failedCount() > 0 && canStart()" x-cloak
+                        x-text="'重試失敗段落（' + failedCount() + '）'">重試失敗段落（{{ counts.failed }}）</button>
+                <template x-if="canStart() && pendingCount() > 0">
+                    <button class="btn btn-primary" @click="startTranslation()" :disabled="starting"
+                            x-text="starting ? '啟動中…' : (book().done ? '繼續翻譯' : '開始翻譯')">開始翻譯</button>
                 </template>
-                <button class="btn btn-secondary" @click="startTranslation(true)" :disabled="starting"
-                        x-show="failedCount > 0 && (state === 'idle' || state === 'completed' || state === 'failed' || state === 'stopped')"
-                        x-text="'重試失敗段落（' + failedCount + '）'">重試失敗段落（{{ progress.failed }}）</button>
                 <template x-if="state === 'running' || (state === 'paused' && autoResume)">
-                    <button class="btn btn-secondary" @click="pauseTranslation('pause')">
-                        ⏸ 暫停
-                    </button>
+                    <button class="btn btn-outline" @click="pauseTranslation('pause')">暫停</button>
                 </template>
                 <template x-if="state === 'paused'">
-                    <button class="btn btn-success" @click="pauseTranslation('resume')">
-                        ▶ 繼續翻譯
-                    </button>
+                    <button class="btn btn-primary" @click="pauseTranslation('resume')">繼續翻譯</button>
                 </template>
             </div>
         </div>
-        <div class="card-body">
-            <!-- Model selector -->
-            <div style="margin-bottom: 1rem; display: flex; gap: 1.5rem; flex-wrap: wrap; align-items: center;">
-                <div>
-                    <label for="model-select" style="font-weight: 600; margin-right: 0.5rem;">翻譯模型</label>
-                    <select id="model-select"
-                            :disabled="modelLoading"
-                            @change="setModel($event.target.value)"
-                            style="padding: 0.4rem 0.6rem; border: 1px solid #ddd; border-radius: 4px; font-size: 0.9rem;">
-                        <template x-for="g in modelGroups()" :key="g.label">
-                            <optgroup :label="g.label">
-                                <template x-for="m in g.models" :key="m.key">
-                                    <option :value="m.key" :selected="m.key === modelKey()"
-                                            x-text="m.label + ' — ' + m.description"></option>
-                                </template>
-                            </optgroup>
-                        </template>
-                    </select>
-                    <span x-show="modelLoading" class="spinner" style="margin-left: 0.5rem;"></span>
-                </div>
-                <div>
-                    <label for="effort-select" style="font-weight: 600; margin-right: 0.5rem;">推理強度</label>
-                    <select id="effort-select"
-                            :disabled="modelLoading || currentEfforts().length === 0"
-                            @change="saveEffort($event.target.value)"
-                            style="padding: 0.4rem 0.6rem; border: 1px solid #ddd; border-radius: 4px; font-size: 0.9rem;">
-                        <template x-if="currentEfforts().length === 0">
-                            <option value="" selected>此模型不可設定</option>
-                        </template>
-                        <template x-for="level in currentEfforts()" :key="level">
-                            <option :value="level" :selected="level === effort" x-text="level"></option>
-                        </template>
-                    </select>
-                </div>
-                <div>
-                    <label for="timeout-input" style="font-weight: 600; margin-right: 0.5rem;">呼叫逾時（秒）</label>
-                    <input id="timeout-input" type="number" step="1"
-                           :min="timeoutMin" :max="timeoutMax" :value="timeout"
-                           :disabled="modelLoading"
-                           @change="saveTimeout($event.target.value)"
-                           style="width: 6rem; padding: 0.4rem 0.6rem; border: 1px solid #ddd; border-radius: 4px; font-size: 0.9rem;">
-                </div>
-                <div>
-                    <label for="workers-select" style="font-weight: 600; margin-right: 0.5rem;">並行 Workers</label>
-                    <select id="workers-select" x-model="workers"
-                            :disabled="state === 'running'"
-                            style="padding: 0.4rem 0.6rem; border: 1px solid #ddd; border-radius: 4px; font-size: 0.9rem;">
-                        <option value="1">1</option>
-                        <option value="2">2</option>
-                        <option value="3">3</option>
-                        <option value="4">4</option>
-                        <option value="6">6</option>
-                        <option value="8">8</option>
-                        <option value="10">10</option>
-                        <option value="12">12</option>
-                        <option value="16">16</option>
-                        <option value="20">20</option>
-                    </select>
-                    <span x-show="state === 'running' && activeWorkers > 0" class="text-muted"
-                          style="margin-left: 0.5rem;"
-                          x-text="activeWorkers + ' 個活躍中'"></span>
-                </div>
-            </div>
 
-            <div x-show="settingsNote || settingsError" style="margin-bottom: 1rem;">
-                <span class="text-muted" x-show="settingsNote" x-text="settingsNote"></span>
-                <span class="text-error" x-show="settingsError" x-text="settingsError"></span>
-            </div>
+        <div class="progress" role="progressbar" aria-label="翻譯進度" aria-valuemin="0" aria-valuemax="100"
+             :aria-valuenow="book().percent"><div class="progress-fill" :style="'width: ' + book().percent + '%'"></div></div>
+        <p class="muted run-line" x-show="total > 0 && ['running', 'paused'].includes(state)" x-cloak
+           x-text="'這一次：' + completed + ' / ' + total + ' 段' + (activeWorkers > 0 && state === 'running' ? '，同時 ' + activeWorkers + ' 段' : '')"></p>
+        <p class="notice" role="alert" x-show="error" x-cloak><b x-text="state === 'paused' ? '翻譯停下來了' : '出錯了'"></b><span x-text="error"></span></p>
 
-            <!-- Book brief -->
-            <div style="margin-bottom: 1rem;">
-                <label for="brief-text" style="font-weight: 600; display: block; margin-bottom: 0.3rem;">書籍簡介（選填：類型、語氣、讀者；放在每段翻譯提示的最前面）</label>
-                <textarea id="brief-text" x-model="brief" rows="3" :disabled="!briefLoaded"
-                          placeholder="例：通俗科普讀物，語氣輕鬆，讀者是一般大眾。"
-                          style="width: 100%; padding: 0.4rem 0.6rem; border: 1px solid #ddd; border-radius: 4px; font-size: 0.9rem;"></textarea>
-                <div style="margin-top: 0.3rem; display: flex; gap: 0.75rem; align-items: center;">
-                    <button class="btn btn-secondary btn-small" @click="saveBrief()" :disabled="briefSaving || brief === savedBrief">儲存簡介</button>
-                    <span class="text-muted" x-show="brief === savedBrief && savedBrief" x-text="'已儲存'"></span>
-                    <span class="text-error" x-show="briefError" x-text="briefError"></span>
-                </div>
-            </div>
-
-            <!-- Status indicator -->
-            <div class="translation-status-row">
-                <span class="translation-state-badge" :class="'state-' + state" x-text="stateLabel()"></span>
-                <span class="text-muted" x-show="total > 0" x-text="completed + ' / ' + total + ' 段落'"></span>
-            </div>
-
-            <!-- Progress bar -->
-            <div x-show="total > 0" style="margin-top: 1rem;">
-                <div class="progress-bar" style="height: 28px;">
-                    <div class="progress-fill" :style="'width: ' + percent + '%'"></div>
-                    <span class="progress-text" x-text="percent + '%'"></span>
-                </div>
-            </div>
-
-            <!-- Current segment -->
-            <div x-show="currentSegment" style="margin-top: 1rem;" class="current-segment-box">
-                <div class="current-segment-label">正在翻譯</div>
-                <div class="current-segment-id" x-text="currentSegment"></div>
-            </div>
-
-            <!-- Error message -->
-            <div x-show="error" class="alert alert-error" style="margin-top: 1rem; margin-bottom: 0;">
-                <span x-text="error"></span>
-            </div>
-
-            <!-- Completed message -->
-            <div x-show="state === 'completed'" class="alert" style="margin-top: 1rem; margin-bottom: 0; background: #d4edda; color: #155724; border: 1px solid #c3e6cb;">
-                翻譯完成！共翻譯 <span x-text="completed"></span> 個段落。
-            </div>
+        <div class="chapter-bars">
+            <template x-for="ch in chapters" :key="ch.chapter_id">
+                <a class="chapter-bar" :href="'/project/{{ project_name }}/review/chapter/' + encodeURIComponent(ch.chapter_id)">
+                    <span class="chapter-name" x-text="ch.title"></span>
+                    <span class="chapter-track" aria-hidden="true"><span :style="'width: ' + chapterPercent(ch) + '%'"></span></span>
+                    <span class="chapter-count"><span x-text="chapterDone(ch) + ' / ' + chapterTotal(ch)"></span><b class="needs-you" x-show="ch.failed" x-text="ch.failed + ' 段失敗'"></b></span>
+                </a>
+            </template>
         </div>
-    </div>
 
-    <!-- Translation Log -->
-    <div class="card">
-        <div class="card-header" style="display: flex; justify-content: space-between; align-items: center;">
-            <h3 style="margin: 0; font-size: 1rem;">翻譯紀錄</h3>
-            <span class="text-muted" x-text="logs.length + ' 筆'"></span>
-        </div>
-        <div class="card-body" style="padding: 0;">
-            <div x-show="logs.length === 0" class="empty-state" style="padding: 2rem;">
-                <p>尚無翻譯紀錄</p>
-            </div>
-            <div class="translation-log" x-show="logs.length > 0">
+        <section x-show="logs.length > 0" x-cloak>
+            <h3>最近處理的段落</h3>
+            <ul class="recent">
                 <template x-for="log in logs.slice().reverse()" :key="log.id">
-                    <div class="log-entry" :class="log.type === 'error' ? 'log-error' : ''">
-                        <div class="log-entry-header">
-                            <span class="log-segment-id" x-text="log.segmentId"></span>
-                            <template x-if="log.model">
-                                <span class="log-model-badge" x-text="log.model" style="font-size: 0.75rem; padding: 0.1rem 0.4rem; background: #e8e8e8; border-radius: 3px; color: #555;"></span>
-                            </template>
-                            <span class="log-type-badge" :class="'log-type-' + log.type"
-                                  x-text="log.type === 'error' ? '失敗' : '完成'"></span>
-                        </div>
-                        <div class="log-entry-text" x-text="log.text"></div>
-                    </div>
+                    <li :class="{ 'is-error': log.type === 'error' }">
+                        <span class="recent-id"><span x-text="log.segmentId"></span><span x-show="log.model" x-text="log.model"></span><b class="needs-you" x-show="log.type === 'error'">失敗</b></span>
+                        <span class="recent-text" x-text="plain(log.text)"></span>
+                    </li>
                 </template>
+            </ul>
+        </section>
+    </div>
+
+    <aside class="panel settings">
+        <h2>翻譯設定</h2>
+        <template x-if="choice">{{ model_choice('choice', 'translation', '翻譯模型', disabled='modelLoading') }}</template>
+        <div class="field-pair">
+            <div class="field">
+                <label for="workers-select">同時翻譯</label>
+                <select id="workers-select" x-model="workers" :disabled="state === 'running'"
+                        :title="state === 'running' ? '暫停後可以更改' : ''">
+                    {% for n in [1, 2, 3, 4, 6, 8, 10, 12, 16, 20] %}
+                    <option value="{{ n }}">{{ n }} 段</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="field">
+                <label for="timeout-input">每次時限（秒）</label>
+                <input id="timeout-input" type="number" step="1"
+                       :min="timeoutMin" :max="timeoutMax" :value="timeout"
+                       :disabled="modelLoading"
+                       @change="saveTimeout($event.target.value)">
             </div>
         </div>
-    </div>
+        <p class="field-note" x-show="settingsNote" x-text="settingsNote" x-cloak></p>
+        <p class="field-note needs-you" role="alert" x-show="settingsError" x-text="settingsError" x-cloak></p>
+        <div class="field">
+            <label for="brief-text">書籍簡介</label>
+            <textarea id="brief-text" x-model="brief" rows="5" :disabled="!briefLoaded"
+                      placeholder="例：通俗科普讀物，語氣輕鬆，讀者是一般大眾。"></textarea>
+            <p class="field-note">選填。類型、語氣、讀者；每一段都會附上。</p>
+            <div class="button-row">
+                <button class="btn btn-outline" @click="saveBrief()" :disabled="briefSaving || brief === savedBrief"
+                        x-text="briefSaving ? '儲存中…' : (brief === savedBrief && savedBrief ? '簡介已儲存' : '儲存簡介')">儲存簡介</button>
+            </div>
+            <p class="field-note needs-you" role="alert" x-show="briefError" x-text="briefError" x-cloak></p>
+        </div>
+        <p class="field-note">修改後從下一段開始生效。</p>
+    </aside>
 </div>
+</div>
+{% endblock %}
 
+{% block scripts %}
+<script src="{{ url_for('static', filename='models.js') }}"></script>
 <script>
+const PROVIDER_LABELS = {{ provider_labels|tojson }};
 function translationController() {
     return {
         state: 'idle',
         total: 0,
         completed: 0,
-        percent: 0,
-        currentSegment: null,
         error: null,
         starting: false,
         logs: [],
         eventSource: null,
         logCounter: 0,
-        model: '',
-        backend: '',
-        failedCount: {{ progress.failed }},
-        availableModels: [],
+        stored: null,      // {backend, model, effort} as the server has them
+        choice: null,      // a modelChoice, once they are read
+        chapters: {{ chapters|tojson }},  // the book's progress, by chapter
         modelLoading: false,  // a settings save is pending (start, retry and resume wait for it)
         _settingsSave: null,  // the pending settings save (null: none)
-        effort: null,      // the level the calls use; null: the model takes none
         timeout: 180,      // seconds per model call
         timeoutMin: 30,
         timeoutMax: 3600,
@@ -201,6 +125,7 @@ function translationController() {
         workers: 1,
         activeWorkers: 0,
         _pauseInFlight: false,
+        _chaptersTimer: null,
         autoResume: false,  // paused by a rate limit, resumes by itself
         brief: '',
         savedBrief: '',
@@ -214,41 +139,70 @@ function translationController() {
             this.fetchStatus();
         },
 
-        stateLabel() {
+        canStart() {
+            return ['idle', 'completed', 'failed', 'stopped'].includes(this.state);
+        },
+
+        // The segments that need a translation (code kept as it is does not)
+        chapterTotal(ch) { return ch.total - ch.passthrough; },
+        chapterDone(ch) { return ch.translated + ch.reviewed - ch.passthrough; },
+        chapterPercent(ch) {
+            const total = this.chapterTotal(ch);
+            return total ? this.chapterDone(ch) / total * 100 : 100;
+        },
+
+        failedCount() {
+            return this.chapters.reduce((n, ch) => n + ch.failed, 0);
+        },
+
+        // Not translated yet; without any, a start would do nothing
+        pendingCount() {
+            const { total, done } = this.book();
+            return total - done - this.failedCount();
+        },
+
+        // The whole book's progress (total and completed are the run's)
+        book() {
+            const total = this.chapters.reduce((n, ch) => n + this.chapterTotal(ch), 0);
+            const done = this.chapters.reduce((n, ch) => n + this.chapterDone(ch), 0);
+            return { total, done, percent: total ? Math.round(done / total * 1000) / 10 : 100 };
+        },
+
+        headline() {
             const labels = {
-                'idle': '閒置',
                 'pending': '準備中',
-                'running': '翻譯中',
-                'paused': '已暫停',
-                'completed': '已完成',
-                'failed': '失敗',
-                'stopped': '已停止',
+                'running': '正在翻譯',
+                'paused': '翻譯已暫停',
+                'failed': '翻譯中斷了',
+                'stopped': '翻譯已停止',
             };
-            return labels[this.state] || this.state;
+            if (labels[this.state]) return labels[this.state];
+            const { total, done } = this.book();
+            if (done === total) return '全部翻譯完成';
+            if (!this.pendingCount()) return '有段落沒有翻譯成功';
+            return done ? '翻譯到一半' : '可以開始翻譯了';
+        },
+
+        summary() {
+            const { total, done } = this.book();
+            const failed = this.failedCount();
+            return `${total} 段裡翻好了 ${done} 段，` + (failed ? `${failed} 段失敗。` : '沒有失敗。');
+        },
+
+        // A translation's text for the list (translations are HTML)
+        plain(text) {
+            return (text || '').replace(/<[^>]*>/g, ' ').trim();
         },
 
         async fetchModel() {
             try {
                 const res = await fetch('/api/projects/{{ project_name }}/model');
                 const data = await res.json();
-                this.model = data.current;
-                this.backend = data.backend;
-                this.effort = data.effort;
+                this.stored = { backend: data.backend, model: data.current, effort: data.effort };
+                this.choice = modelChoice(data.providers, this.stored, { onPick: changed => this.saveChoice(changed) });
                 this.timeout = data.timeout;
                 this.timeoutMin = data.timeout_min;
                 this.timeoutMax = data.timeout_max;
-                // Every backend's models (each with its effort levels); the project's backend first
-                const lists = (data.backends || []).filter(b => b.name !== data.backend);
-                lists.unshift({ name: data.backend, models: data.available });
-                this.availableModels = lists.flatMap(b => b.models.map(m => ({
-                    ...m, backend: b.name, key: b.name + '/' + m.alias })));
-                // A stored model the backend does not list: shown as it is,
-                // changed only when another one is picked
-                if (!this.availableModels.some(m => m.key === this.modelKey())) {
-                    this.availableModels = [{ alias: this.model, label: this.model, description: '目前設定，後端未列出',
-                                              efforts: data.efforts, backend: this.backend, key: this.modelKey() },
-                                            ...this.availableModels];
-                }
             } catch (e) {
                 console.error('Failed to fetch model:', e);
             }
@@ -291,30 +245,6 @@ function translationController() {
             this.briefSaving = false;
         },
 
-        modelKey() {
-            return this.backend + '/' + this.model;
-        },
-
-        // The models in groups of backend and family (the alias up to its
-        // first '-'), in list order: many models stay findable in one select
-        modelGroups() {
-            const groups = [];
-            for (const m of this.availableModels) {
-                const dash = m.alias.indexOf('-');
-                const label = dash > 0 ? m.backend + '：' + m.alias.slice(0, dash) : m.backend;
-                let group = groups.find(g => g.label === label);
-                if (!group) groups.push(group = { label, models: [] });
-                group.models.push(m);
-            }
-            return groups;
-        },
-
-        // The effort levels of the selected model ([]: not configurable)
-        currentEfforts() {
-            const current = this.availableModels.find(m => m.key === this.modelKey());
-            return current ? current.efforts : [];
-        },
-
         // PUT only the settings in `body` (what the user changed; the server
         // keeps the others as stored); applies the stored ones on success and
         // resolves to whether it succeeded. One save at a time: the settings
@@ -346,9 +276,8 @@ function translationController() {
                 data = { error: '模型設定失敗: ' + e.message };
             } finally {
                 if (ok) {
-                    this.model = data.model;
-                    this.backend = data.backend;
-                    this.effort = data.effort;
+                    this.stored = { backend: data.backend, model: data.model, effort: data.effort };
+                    Object.assign(this.choice, this.stored);
                     this.timeout = data.timeout;
                     this.settingsNote = data.note;
                     this.settingsError = '';
@@ -365,21 +294,10 @@ function translationController() {
             return this._settingsSave ? await this._settingsSave : true;
         },
 
-        async setModel(key) {
-            const previous = this.modelKey();
-            const chosen = this.availableModels.find(m => m.key === key);
-            if (!chosen) return;
-            if (!await this.putSettings({ model: chosen.alias, backend: chosen.backend })) {
-                // Not saved: show the stored model again
-                document.getElementById('model-select').value = previous;
-            }
-        },
-
-        async saveEffort(level) {
-            const previous = this.effort;
-            if (!await this.putSettings({ effort: level })) {
-                document.getElementById('effort-select').value = previous;  // the stored one
-            }
+        // `changed`: what the user picked in the selects, which show it
+        // already; refused, they show the stored settings again
+        async saveChoice(changed) {
+            if (!await this.putSettings(changed)) Object.assign(this.choice, this.stored);
         },
 
         async saveTimeout(value) {
@@ -391,22 +309,46 @@ function translationController() {
             }
         },
 
-        async refreshFailedCount() {
+        async refreshChapters() {
+            clearTimeout(this._chaptersTimer);
+            this._chaptersTimer = null;
             try {
-                const res = await fetch('/api/projects/{{ project_name }}/progress');
+                const res = await fetch('/api/projects/{{ project_name }}/chapters');
                 const data = await res.json();
-                if (res.ok) {
-                    this.failedCount = data.failed;
-                    // The page header's bar was rendered when the page loaded
-                    const header = document.querySelector('.project-header .progress-bar');
-                    if (header) {
-                        header.querySelector('.progress-fill').style.width = data.percent + '%';
-                        header.querySelector('.progress-text').textContent =
-                            `${data.translated + data.reviewed}/${data.total} (${data.percent}%)`;
-                    }
+                if (!res.ok) return;
+                const fresh = new Map(data.map(ch => [ch.chapter_id, ch]));
+                this.chapters = this.chapters.map(ch => ({ ...ch, ...fresh.get(ch.chapter_id) }));
+                // The page header's step was rendered when the page loaded
+                const step = document.querySelector('[data-step="translation"]');
+                if (step) {
+                    const { total, done } = this.book();
+                    const failed = this.failedCount();
+                    const [status, detail] = done === total ? ['done', `${total} 段`]
+                        : !this.pendingCount() ? ['alert', `${failed} 段失敗`]
+                        : ['now', `${done} / ${total} 段`];
+                    step.className = `step is-${status}`;
+                    step.querySelector('.step-detail').textContent = detail;
+                }
+                // The export opens with the first translated segment
+                const closed = document.querySelector('div[data-step="export"]');
+                if (closed && this.book().done) {
+                    const link = document.createElement('a');
+                    link.className = 'step is-todo';
+                    link.dataset.step = 'export';
+                    link.href = '/project/{{ project_name }}/export';
+                    link.append(...closed.childNodes);
+                    link.querySelector('.step-detail').textContent = '隨時可以匯出';
+                    closed.replaceWith(link);
                 }
             } catch (e) {
-                console.error('Failed to fetch progress:', e);
+                console.error('Failed to fetch chapters:', e);
+            }
+        },
+
+        // While segments come in: at most one refresh every 2 seconds
+        refreshChaptersSoon() {
+            if (!this._chaptersTimer) {
+                this._chaptersTimer = setTimeout(() => this.refreshChapters(), 2000);
             }
         },
 
@@ -417,8 +359,6 @@ function translationController() {
                 this.state = data.state;
                 this.total = data.total;
                 this.completed = data.completed;
-                this.percent = data.percent || 0;
-                this.currentSegment = data.current_segment;
                 this.error = data.error;
                 if (data.workers) this.workers = data.workers;
                 if (data.active_workers !== undefined) this.activeWorkers = data.active_workers;
@@ -427,7 +367,7 @@ function translationController() {
                 if (this.state === 'running' || this.state === 'paused') {
                     if (connect) this.connectSSE();
                 } else if (['completed', 'failed', 'stopped'].includes(this.state)) {
-                    this.refreshFailedCount();  // a run that ended since the page was rendered
+                    this.refreshChapters();  // a run that ended since the page was rendered
                 }
             } catch (e) {
                 console.error('Failed to fetch status:', e);
@@ -461,11 +401,10 @@ function translationController() {
                 this.state = data.state;
                 this.total = data.total;
                 this.completed = 0;
-                this.percent = 0;
 
                 if (this.state === 'completed') {
                     this.starting = false;
-                    this.refreshFailedCount();
+                    this.refreshChapters();
                     return;
                 }
 
@@ -535,12 +474,8 @@ function translationController() {
                 }
                 this.completed = data.completed;
                 this.total = data.total;
-                if (this.total > 0) {
-                    this.percent = Math.round(this.completed / this.total * 1000) / 10;
-                }
                 if (ended) {
-                    this.currentSegment = null;
-                    this.refreshFailedCount();
+                    this.refreshChapters();
                     this.eventSource.close();
                     this.eventSource = null;
                 }
@@ -550,19 +485,18 @@ function translationController() {
                 const data = JSON.parse(e.data);
                 this.completed = data.completed;
                 this.total = data.total;
-                this.percent = data.percent;
+                this.refreshChaptersSoon();
             });
 
             this.eventSource.addEventListener('segment_complete', (e) => {
                 const data = JSON.parse(e.data);
-                this.currentSegment = null;
                 this.logCounter++;
                 this.logs.push({
                     id: this.logCounter,
                     type: 'success',
                     segmentId: data.segment_id,
                     text: data.translated_text,
-                    model: data.model || null,
+                    model: `${PROVIDER_LABELS[data.provider] || data.provider}，${data.model}`,
                 });
                 // Keep only last 50 entries
                 if (this.logs.length > 50) {
@@ -592,7 +526,7 @@ function translationController() {
                 this.error = (data.error || 'API 使用量已達上限') +
                     (data.resume_in ? `（${Math.round(data.resume_in)} 秒後自動繼續）` : '');
                 this.autoResume = !!data.resume_in;
-                this.refreshFailedCount();
+                this.refreshChapters();
             });
 
             this.eventSource.addEventListener('resumed', (e) => {
@@ -604,9 +538,9 @@ function translationController() {
             this.eventSource.addEventListener('auth_error', (e) => {
                 const data = JSON.parse(e.data);
                 this.state = 'paused';
-                this.error = data.error || {{ auth_hint|tojson }};
+                this.error = data.error;
                 this.autoResume = false;  // waits for the user
-                this.refreshFailedCount();
+                this.refreshChapters();
             });
 
             this.eventSource.addEventListener('backend_error', (e) => {
@@ -614,14 +548,13 @@ function translationController() {
                 this.state = 'paused';
                 this.autoResume = false;
                 this.error = data.error;
-                this.refreshFailedCount();
+                this.refreshChapters();
             });
 
             this.eventSource.addEventListener('stopped', (e) => {
                 this.state = 'stopped';
                 this.autoResume = false;
-                this.currentSegment = null;
-                this.refreshFailedCount();
+                this.refreshChapters();
                 this.eventSource.close();
                 this.eventSource = null;
             });
@@ -631,12 +564,8 @@ function translationController() {
                 this.state = 'completed';
                 this.autoResume = false;
                 this.error = null;  // e.g. a refused pause while the run ended
-                this.currentSegment = null;
                 this.completed = data.total_translated;
-                if (this.total > 0) {
-                    this.percent = Math.round(this.completed / this.total * 1000) / 10;
-                }
-                this.refreshFailedCount();
+                this.refreshChapters();
                 this.eventSource.close();
                 this.eventSource = null;
             });
@@ -647,15 +576,16 @@ function translationController() {
                     const data = JSON.parse(e.data);
                     this.error = data.error;
                     this.state = 'failed';
-                    this.refreshFailedCount();
+                    this.refreshChapters();
                 }
                 this.eventSource.close();
                 this.eventSource = null;
             });
 
             this.eventSource.onerror = () => {
-                // SSE connection error - try to reconnect after delay
-                this.eventSource.close();
+                // SSE connection error - try to reconnect after delay (the
+                // listener above may have closed the stream already)
+                if (this.eventSource) this.eventSource.close();
                 this.eventSource = null;
                 setTimeout(() => {
                     if (this.state === 'running' || this.state === 'paused') {

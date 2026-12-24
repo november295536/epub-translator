@@ -25,6 +25,8 @@ venv/
 # Translation project data (user-specific, generated at runtime)
 projects/
 uploads/
+# PDF conversion work directories (translate.py pdf2epub): book text
+pdf-work/
 
 # Git worktrees
 .worktree/
@@ -34,3 +36,8 @@ uploads/
 
 # Process logs (src/core/proclog.py), beside projects/
 logs/
+
+# PDFs (real books lie in the checkout for testing): never commit one
+*.[pP][dD][fF]
+# Local PDF test books (copyrighted, never commit)
+test-pdfs/

@@ -8426,3 +8426,259 @@ first on `de0b3fd` and passes now, and the round asked for no mutation run. No r
 - Real books: no record of a real project was produced or checked in this work
   (`run_records_check.py` was run on invented projects only).
 - Lines changed after the final mutation pass: only tests and documents.
+
+## Image input (copilot-sdk only)
+
+`LLMRequest.images` (PNG or JPEG, at most 10 MB each) is sent by `copilot-sdk` only, as inline blob
+attachments, for the models whose `ModelInfo.images` is set; other models, `claude-cli` and
+`copilot-cli` refuse a request with images before any call. Evidence for `ModelInfo.images`:
+`scripts/verify/pdf_image_check.py`, REAL calls, one per Copilot model, with a generated PNG of
+the invented text `BLUE 7419` (670 bytes, hand-made 5x7 pixel font; no book page).
+
+### Probe run (final code of the PR, REAL calls: 20)
+
+```
+python3 scripts/verify/pdf_image_check.py      -> exit 0
+Copilot CLI: 1.0.128
+session folders: 440 before, 0 new left after (counted after the SDK client was stopped)
+```
+
+| model | result | input tokens | recorded |
+|---|---|---|---|
+| claude-sonnet-5.5, claude-sonnet-5, claude-opus-5.5, claude-haiku-5.5 | correct | 216-218 | images |
+| claude-haiku-4.5 | correct | 224 | images |
+| gpt-6.2-sol, gpt-6.2-astra, gpt-6.1-sol, gpt-6.1-terra, gpt-6-sol, gpt-6-astra, gpt-5.6-sol, gpt-5.6-luna | correct | 170 | images |
+| gpt-6-luna | misread | 170 | images |
+| gemini-4-carbon, gemini-4-hydrogen | correct | 1224 | images |
+| grok-4.7 | correct | 1693 | images |
+| gemini-4-argon, gemini-3.8-flash, grok-4.6 | error: BackendUnavailableError (model_unavailable) | - | no images |
+
+No mismatch with `ModelInfo.images`. Earlier runs during the reviews (same CLI version) gave the
+same split; which GPT models misread a digit varied between runs (`gpt-6.1-sol`, `gpt-6-luna`,
+`gpt-5.6-sol`, `gpt-6-astra` each at least once), so a misread counts as taking images. The three
+unavailable models answered `Model "…" is not available` with and without an image on 1.0.128;
+they stay in `MODELS`, recorded without images (not measured). No other change of the backend's
+behaviour from 1.0.114 was seen.
+
+### Not verified
+
+- JPEG input (only PNG was sent for real); images near the 10 MB cap; several images in one
+  request; real PDF page images (the PDF stage does not exist yet).
+- How the runtime rejects an image it cannot take (no such message was observed).
+
+## PDF → EPUB stage (2.2.0)
+
+Final code of the PR (after three review rounds), two whole books from the local test folder
+(not in git; titles not recorded): a text-layer technical book with code, tables and charts
+(256 pages, PDF outline) and a scanned book with no outline (308 pages, contents pages given
+with `--toc-pages`). Defaults: rebuild `claude-opus-5.5` high, check `gpt-6.2-sol` high,
+6 workers, 200 dpi. REAL calls.
+
+```
+translate.py pdf2epub BOOK.pdf --work pdf-work/X --pages all [--toc-pages A-B] --init
+epubcheck X.epub
+translate.py start -p projects/X -b copilot-sdk -w 10    (then --retry-failed once where needed)
+translate.py validate projects/X ; translate.py export -p projects/X
+```
+
+| | text book | scanned book |
+|---|---|---|
+| pages | 256: 256 ok (8 blank) | 308: 307 ok, 1 disputed (4 blank) |
+| pages changed by the fix call | 80 | 118 |
+| structure | outline | contents pages, 117 headings, offset +16 |
+| page step (run_end seconds) | 911 | 1913 |
+| tokens in / out (all pdf calls) | 7.74M / 0.38M | 11.32M / 0.62M |
+| calls | 580 | 740 |
+| EPUBCheck | 0 errors, 0 warnings | 0 errors, 0 warnings |
+| project after `--init` | 21 chapters, 465 segments (86 code passthrough) | 31 chapters, 466 segments |
+| translation | 465/465, 0 failed | 465/466 first run (one `tag_count` failure), 466/466 after `--retry-failed` |
+| validate | 379 pass, 0 structural failures | 465 pass, 0 structural failures |
+| export (bilingual-horizontal) | 379 translated, 0 kept in English | 466 translated, 0 kept in English |
+
+- The one disputed page: the check found a text difference, the fix reply failed the tag gate,
+  so the rebuild was kept and the page is listed in `report.html` (the designed path).
+- 6 of the text book's 15 extracted figures are not in the EPUB: each is a chapter title box
+  printed as an image; the rebuild wrote it as the chapter's `h2` (the title text stays readable
+  and translatable). Every other figure is in its chapter.
+- Seen in Chrome (converted and translated chapters): code listings with indentation and
+  comments as printed, a 3-column table with a linked note marker, a chart with its caption
+  (translated in the bilingual export), small-caps section headings, italics kept.
+- Event records (`pdf-work/X/events.jsonl`): fields `v ts run source event backend model effort
+  timeout seconds kind segment attempt tokens_in tokens_out outcome chars_in chars_out images
+  image_bytes issues mode segments workers check_model check_effort state ok`; string values only
+  from closed sets (no book text).
+- Copilot session folders: 439 before, 439 after both conversions and both translations.
+
+### Not verified
+
+- A two-column paper, a book whose notes are page footnotes (both books' notes are endnotes or
+  table notes), Ctrl-C during a conversion (the session folders of calls in flight stay, as for
+  translation: CLAUDE.md, CopilotSDK).
+
+## PDF book as a translation project (2.3.0)
+
+Final code of the PR (after three review rounds), the text-layer test book of the 2.2.0 entry,
+pages 25-56 (32 pages), as a project under the worktree's `projects/`. Defaults as in 2.2.0.
+REAL calls.
+
+| step | result |
+|---|---|
+| `pdf2epub BOOK.pdf --project --review --pages 25-56` | stage `review`; 32 ok; outline, 93 headings; 65 calls, 838k tokens in / 32k out |
+| `start` before generate | refused, the message names `pdf generate` |
+| `pdf redo 30 --note TEXT` | page 30 rebuilt (status ok, 2 calls), the note kept in the page record; stage back to `review` |
+| `pdf generate` | 2 chapters, 39 segments; stage `generated` |
+| `model set -b copilot-sdk -m claude-sonnet-5.5`, `brief set`, then `pdf generate` again | backend, model and brief kept |
+| `start -w 10` | 39/39 translated |
+| `export` (bilingual-horizontal) | 39 translated, 0 kept in English; EPUBCheck 0 errors, 0 warnings |
+| `pdf redo 31`, `pdf generate` after translation | both refused (conversion locked, exit 1) |
+
+- Copilot session folders: 439 before, 439 after.
+- `init` of the project's `conversion/book.epub` creates a separate project named after that
+  file (the PDF project is not touched); removed after the check.
+
+### Known limits (accepted in review)
+
+- The default CLI flow (without `--review`) generates even when a page failed; once
+  translation starts, that page cannot be redone.
+- A standalone `pdf2epub --work` pointed at a project's `conversion/` bypasses the project's
+  stage and lock.
+- A redo whose rebuild fails loses its note.
+
+## Web conversion and redesign (2.4.0)
+
+Final code of the PR (three review rounds; the three small fixes after round 3 are covered by
+tests), the web UI driven in Chrome on a local server. REAL calls (defaults as in 2.2.0;
+translation `copilot-sdk` / `claude-sonnet-5.5`). Samples cut from the two test books.
+
+| step | result |
+|---|---|
+| upload a 16-page text PDF, start | 16 pages (15 ok, 1 blank); the page grid follows live |
+| pause at 15 / 16, continue | finished pages kept, the last one converted |
+| redo a page with a note | rebuilt, the note in the page record |
+| edit a page: broken markup, then valid | refused with the text kept in the editor; then saved (`edited`) |
+| generate and start translation | 19 / 19 segments, 0 failed; conversion pages read-only |
+| review: type, wait; break a tag; approve | saved by itself (status unchanged); refused; approved (`reviewed`) |
+| export (bilingual-horizontal) | 19 translated, 0 kept in English; EPUBCheck 0 errors, 0 warnings |
+| 6-page PDF, "translate straight to the end" | converted, generated and translated (15 / 15) without a click |
+| scanned book, pages 20-32 of 308 | paused during layout analysis (takes effect when that step ends), server restarted, continued: contents pages found by the model, 117 headings, 13 ok; 33 calls, 513k tokens in / 36k out |
+| page range past the end (`900-910` of 308) | refused at creation, nothing stored |
+
+- Copilot session folders: 439 before, 439 after. No traceback in the server log.
+
+### Known limits (accepted in review)
+
+- Changing a conversion model converts the finished pages again (edited and approved ones stay).
+- Redoing one page while a book is paused also continues the pages still missing.
+- Starting translation from the translation page after "generate only" does not ask again about
+  failed pages (generating does).
+- A translation typed for a segment not yet translated is replaced by a later translation run,
+  as before.
+- A pause while another book's layout is analysed takes effect when that analysis ends.
+- The last second of typing can be lost when the tab is closed while a save is in flight.
+
+## Copilot model refresh (2.5.0)
+
+2026-12-22, Copilot CLI 1.0.128, REAL calls through the SDK. Single runs: an indication, not
+a benchmark.
+
+| model | multiplier | efforts accepted | generated PNG (low and high) |
+|---|---|---|---|
+| `claude-opus-5.6` | 15x | low, medium, high, xhigh, max | read without an error |
+| `claude-sonnet-5.6` | 1x | low, medium, high, xhigh, max | read without an error |
+| `gpt-6.3-astra` | 1x | low, medium, high, xhigh, max | read without an error |
+| `gemini-4-neon` | 1x | low, medium, high, xhigh (`max` refused) | read without an error |
+
+- `none` is refused by all four when the session is created.
+- `gemini-4-argon`, `gemini-3.8-flash` and `grok-4.6` are no longer offered to the account: removed.
+- PDF rebuild, 27 pages of the two test books, the same checker:
+
+| | Opus 5.5 | Opus 5.6 |
+|---|---|---|
+| pages ok at the end | 27 | 27 |
+| issues found by the first check | 10 (4 pages) | 4 (2 pages) |
+
+  The final text of both is identical by word count against the text layer.
+- Translation, 14 text segments at effort low:
+
+| | Sonnet 5.5 | Sonnet 5.6 |
+|---|---|---|
+| accepted at the first attempt | 12 (two needed a retry) | 14 |
+| median per call | 3.1 s | 5.6 s |
+
+- Defaults: PDF rebuild `claude-opus-5.6` high, check `gpt-6.2-sol` high (unchanged). The
+  translation default `gpt-6.2-sol` is the user's choice, not a result of this comparison.
+- Copilot session folders: 439 before, 439 after.
+
+## Providers and models (2.5.0)
+
+Final code of the PR, REAL calls where models are named.
+
+- Copies of ten existing projects (six `claude-cli`, four `copilot-sdk`): each loads with its
+  provider under the new name and its stored model unchanged; three validated, one exported.
+- A PDF project converted with 2.4.0 (13 pages): `pdf convert` makes no call, no page is stale.
+- The same small book (14 segments) as two new EPUB projects: default (`copilot` /
+  `gpt-6.2-sol`) and `start --provider claude` (`sonnet`): 14 / 14 at the first attempt each,
+  exports clean in EPUBCheck.
+- In Chrome: what the three selects show equals what is sent after every change of provider,
+  model and effort tried, and after a refused save.
+- Review: one round of three models; no change was needed.
+
+## Claude SDK (2.6.0)
+
+2026-12-22, `claude-agent-sdk` 0.2.201 with its bundled program 2.1.354, a subscription login,
+REAL calls with invented text. Single runs: an indication, not a benchmark.
+`scripts/verify/claude_sdk_check.py` (15 calls, `haiku` unless named): PASS.
+
+| step | result | seconds | tokens in / out |
+|---|---|---|---|
+| unknown model | `BackendUnavailableError`, no reply | 6.7 | - |
+| generated PNG, `sonnet` max | read correctly, answered by `claude-sonnet-5-6` | 2.5 | 802 / 110 |
+| generated PNG, `opus` max | read correctly, answered by `claude-opus-5-6` | 2.3 | 798 / 24 |
+| generated PNG, `haiku` max | read correctly, answered by `claude-haiku-5-5` | 2.5 | 800 / 147 |
+| effort low / medium / high | translated | 1.9 / 1.9 / 2.5 | 736 / 20, 21, 20 |
+| effort xhigh / max | translated | 3.2 / 7.4 | 736 / 239, 1272 |
+| three calls at the same time | all answered, overlapping | 1.9 to 2.1 | 737 / 18 to 21 |
+| cancel 3 s into a long reply | returned within 1 s; process gone 5.7 s later | 3.1 | - |
+| timeout of 4 s | returned at 4.0 s; process gone 5.6 s later | 4.0 | - |
+| a call running at exit | ended by the exit hook in 5.6 s | - | - |
+| left at the end | no process, no session folder, no file | - | - |
+
+- About 700 of the input tokens are the program's own, whatever the prompt.
+- Three more calls: a 9.6 MB PNG (1600 x 2000, noise) was accepted (4862 tokens in); a prompt
+  that is only `/cost` was answered as text, not run as a command; an invalid
+  `ANTHROPIC_API_KEY` gave `AuthError` with the login hint.
+- PDF conversion of a generated 2-page book (images, invented text) with `claude` / `opus` low
+  for both roles: 2 pages ok, 4 calls of 2.7 to 5.7 s, 28k tokens in.
+- Not observed: rate limit, billing error, refusal, truncated reply, overload, a refused effort
+  level. They are mapped from the SDK's types and covered with a stub only.
+- The higher levels reach the model on `haiku` (output tokens grow); for `sonnet` and `opus`
+  only `max` was called, and it was accepted.
+
+### Acceptance of the pull request
+
+REAL calls, Claude subscription login, no API key.
+
+- Pages 20-32 of the scanned test book with Claude for both roles (rebuild `opus` high, check
+  `sonnet` high): 13 ok in 48 s, 26 calls, 445k tokens in / 18k out; the words of every page equal
+  those of the earlier Copilot conversion. The check reported nothing; how well it finds a planted
+  error was not measured.
+- Web translation of a 14-segment book with `sonnet`: paused with 4 calls in flight (answered in
+  0.03 s, no process left 7 s later), resumed, 14 / 14 at the first attempt; tokens in the stats.
+- No session file under the Claude configuration directory afterwards.
+- Review: one round of three models; a usage limit told only by the SDK's event now pauses the run,
+  and the program's own retries are cut to 2 so that a limit is seen before the timeout.
+
+Known limits: an outage longer than the retries of a segment marks it failed (retry later), as with
+Copilot; `ANTHROPIC_BASE_URL` and `ANTHROPIC_DEFAULT_*_MODEL` of the user's shell apply.
+
+## Prompt cache in the statistics (2.7.0)
+
+REAL calls. A generated book of 4 segments with each provider, `translate.py stats`:
+
+| Provider / model | Input | Read | Written | Uncached |
+|---|---|---|---|---|
+| copilot / gpt-6.2-sol | 7060 | 0 | 7048 | 12 |
+| claude / sonnet | 11784 | 0 | 11776 | 8 |
+
+One short call each on Copilot: `grok-4.7` reported 1408 of 1551 tokens read; `gemini-4-neon` and
+`claude-opus-5.6` reported 0 and 0; `gemini-4-carbon` timed out after 60 s (not measured).

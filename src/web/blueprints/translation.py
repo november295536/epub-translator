@@ -11,8 +11,7 @@ from src.core.project import (
     MAX_TIMEOUT, MIN_TIMEOUT, ProjectLockedError, ProjectManager, effort_levels,
     effort_reset_note,
 )
-import src.llm as llm
-from src.core.translator import available_backends, available_models
+from src.core.translator import available_providers
 from src.web.tasks import TaskManager
 
 
@@ -211,20 +210,19 @@ def get_model(project_name: str):
         settings = pm.call_settings()
     return jsonify({
         **_settings(settings),
-        'available': available_models(settings.backend),  # of the project's backend
-        'backends': available_backends(),  # each model with its effort levels
+        'providers': available_providers(),  # each model with its effort levels
         'timeout_min': MIN_TIMEOUT,
         'timeout_max': MAX_TIMEOUT,
     })
 
 
 def _settings(settings) -> dict:
-    """The project's backend, model, the effort and timeout its calls use
+    """The project's provider (`backend`), model, the effort and timeout its calls use
     (CallSettings), and the effort levels of its model ([]: not
     configurable)."""
     return {
         'current': settings.model,
-        'backend': settings.backend or llm.default_backend().name,
+        'backend': settings.provider,
         'effort': settings.effort,  # None: the model takes no level
         'efforts': list(effort_levels(settings.backend, settings.model)),
         'timeout': settings.timeout,
@@ -237,7 +235,7 @@ _SETTING_KEYS = ('model', 'backend', 'effort', 'timeout')
 
 @translation_bp.route('/api/projects/<project_name>/model', methods=['PUT'])
 def set_model(project_name: str):
-    """Set any of the translation model, its backend, the reasoning effort
+    """Set any of the translation model, its provider (`backend`), the reasoning effort
     and the call timeout of a project: what the body leaves out (or gives as
     null) stays as stored, so a page sends only what the user changed. A body
     with none of them is refused (400)."""
@@ -248,8 +246,6 @@ def set_model(project_name: str):
         return jsonify({'error': '未提供要設定的項目（model、backend、effort 或 timeout）'}), 400
 
     backend = data.get('backend')  # None: the project's backend stays
-    if backend is not None and (not isinstance(backend, str) or backend not in llm.BACKENDS):
-        return jsonify({'error': f'無效的後端：{backend}'}), 400
 
     tm = _get_task_manager()
     try:
@@ -270,7 +266,7 @@ def set_model(project_name: str):
                     raise
                 answer = _settings(pm.call_settings())
                 note = effort_reset_note(previous[2], pm.data)
-                logger.info("模型設定已變更: %s → 後端 %s, 模型 %s, 推理強度 %s, 逾時 %s 秒",
+                logger.info("模型設定已變更: %s → 供應商 %s, 模型 %s, 推理強度 %s, 逾時 %s 秒",
                             project_name, answer['backend'], answer['current'],
                             answer['effort'], answer['timeout'])
     except (FileNotFoundError, ValueError) as e:

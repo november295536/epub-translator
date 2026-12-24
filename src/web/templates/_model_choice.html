@@ -1,0 +1,45 @@
+{# Provider, model and reasoning effort, wherever a model is chosen. `choice`:
+   the Alpine expression of a modelChoice (static/models.js); `id`: prefix of
+   the ids; `disabled`: an Alpine expression #}
+{% macro model_choice(choice, id, legend, disabled='false') %}
+<fieldset class="field-model" :disabled="{{ disabled }}">
+    <legend>{{ legend }}</legend>
+    <div class="field">
+        <label for="{{ id }}-provider">供應商</label>
+        <select id="{{ id }}-provider" @change="{{ choice }}.pickProvider($event.target.value)">
+            <template x-for="p in {{ choice }}.providers" :key="p.name">
+                <option :value="p.name" :disabled="!!p.reason" :selected="p.name === {{ choice }}.backend"
+                        x-text="p.label + (p.reason ? '（' + p.reason + '）' : '')"></option>
+            </template>
+        </select>
+    </div>
+    <div class="field field-model-name">
+        <label for="{{ id }}-model">模型</label>
+        <select id="{{ id }}-model" @change="{{ choice }}.pickModel($event.target.value)">
+            <template x-if="!{{ choice }}.info()"><option :value="{{ choice }}.model" selected x-text="{{ choice }}.model + '（目前不能用）'"></option></template>
+            <template x-for="g in {{ choice }}.groups()" :key="{{ choice }}.backend + g.label">
+                <optgroup :label="g.label">
+                    <template x-for="m in g.models" :key="m.alias">
+                        <option :value="m.alias" :selected="m.alias === {{ choice }}.model" x-text="m.label + '，' + m.description"></option>
+                    </template>
+                </optgroup>
+            </template>
+        </select>
+    </div>
+    <div class="field">
+        <label for="{{ id }}-effort">推理強度</label>
+        <select id="{{ id }}-effort" :disabled="!{{ choice }}.efforts().length" @change="{{ choice }}.pickEffort($event.target.value)">
+            <template x-if="!{{ choice }}.efforts().length"><option value="">不可設定</option></template>
+            <template x-for="level in {{ choice }}.efforts()" :key="level">
+                <option :value="level" :selected="level === {{ choice }}.effort" x-text="level"></option>
+            </template>
+        </select>
+    </div>
+</fieldset>
+{% endmacro %}
+
+{# The two models of a PDF page; `roles` in the Alpine scope is a pageModels #}
+{% macro page_model_choice() %}
+{{ model_choice('roles.rebuild', 'rebuild', '重建頁面的模型') }}
+{{ model_choice('roles.check', 'check', '檢查頁面的模型') }}
+{% endmacro %}

@@ -1,0 +1,86 @@
+{% extends "project/layout.html" %}
+{% set overview = '/project/' ~ project_name ~ '/conversion' %}
+{% set api = '/api/projects/' ~ project_name ~ '/conversion' %}
+
+{% block content %}
+<div x-data="pageReview('{{ api }}', '{{ overview }}/page/', '{{ overview }}', pageData)">
+    <div class="page-head">
+        <div>
+            <h2>第 {{ data.n }} 頁</h2>
+            <p class="muted" x-text="statusText() + (position() ? '，' + position() : '')"></p>
+        </div>
+        <div class="button-row">
+            <a class="btn btn-outline" href="{{ overview }}">所有頁面</a>
+            <a class="btn btn-outline" x-show="p.prev_flagged" :href="'{{ overview }}/page/' + p.prev_flagged" x-cloak>上一個有疑問的頁</a>
+            <a class="btn btn-outline" x-show="p.next_flagged" :href="'{{ overview }}/page/' + p.next_flagged" x-cloak>下一個有疑問的頁</a>
+        </div>
+    </div>
+
+    <p class="panel-line" x-show="p.locked" x-cloak>已經開始翻譯，頁面鎖定，只能看。</p>
+    <p class="panel-line" x-show="running() && !p.locked" x-cloak
+       x-text="redoing ? '正在重做這一頁，完成後會自動更新。' : '轉換進行中，結束或暫停之後才能改這一頁。'"></p>
+    <p class="panel-line" x-show="p.redo_waiting && !running() && !p.locked" x-cloak>這一頁等著重做：在「所有頁面」按「繼續轉換」就會進行；在這裡修改或核准則會取消重做。</p>
+    <template x-if="(flagged() || redoFailed()) && !redoing">
+        <div class="notice">
+            <ul class="reasons"><template x-for="(reason, i) in reasons()" :key="i">
+                <li><b x-text="reason.title"></b><span x-text="reason.detail"></span></li></template></ul>
+            <p x-show="p.status === 'failed' && !p.locked">生成的書裡會少掉這一頁的文字。請重做，或在「編輯」裡自己補上；開始翻譯後就不能再改。</p>
+        </div>
+    </template>
+    <template x-if="p.fixed && p.issues.length && !flagged() && !redoFailed()">
+        <details class="more"><summary x-text="'檢查時發現 ' + p.issues.length + ' 處不同，模型已經改好'"></summary>
+            <ul class="reasons"><template x-for="(reason, i) in reasons()" :key="i">
+                <li><b x-text="reason.title"></b><span x-text="reason.detail"></span></li></template></ul></details>
+    </template>
+
+    <div class="compare">
+        <section>
+            <div class="compare-head"><h3>原頁</h3><span class="muted" x-text="zoom ? '再點一次縮回' : '點頁面可放大'"></span></div>
+            <button type="button" class="scan" :class="{ 'is-zoomed': zoom }" @click="zoom = !zoom" :aria-pressed="zoom" aria-label="放大原頁">
+                <img src="{{ api }}/pages/{{ data.n }}/image" alt="第 {{ data.n }} 頁的原頁圖片">
+            </button>
+        </section>
+        <section>
+            <div class="compare-head">
+                <h3>轉換結果</h3>
+                <div class="switch" role="group" aria-label="顯示方式">
+                    <button type="button" :aria-pressed="view === 'read'" @click="view = 'read'">閱讀</button>
+                    <button type="button" :aria-pressed="view === 'edit'" @click="view = 'edit'" x-text="readOnly() ? '原始碼' : '編輯'">編輯</button>
+                </div>
+            </div>
+            <div class="result-paper" x-show="view === 'read'">
+                <p class="muted" x-show="dirty()" x-cloak>這是上次儲存的內容，還不含你的修改。</p>
+                <div class="book-text page-text" lang="en" x-ref="result"></div>
+                <p class="muted" x-show="!p.html" x-text="p.status === 'blank' ? '空白頁。' : '這一頁沒有內容。'"></p>
+            </div>
+            <div x-show="view === 'edit'" x-cloak>
+                <label for="xhtml" class="muted">直接修改 XHTML，存檔時會檢查格式</label>
+                <textarea id="xhtml" class="code-input" lang="en" spellcheck="false" autocomplete="off" x-model="text" :readonly="readOnly()"></textarea>
+            </div>
+        </section>
+    </div>
+
+    <template x-if="!p.locked">
+        <div class="page-actions">
+            <div class="notice" role="alert" x-show="error" x-cloak>
+                <b x-text="error"></b>
+                <ul class="problems" x-show="problems.length"><template x-for="(problem, i) in problems" :key="i"><li x-text="shapeText(problem)"></li></template></ul>
+            </div>
+            <label for="note">重做這一頁</label>
+            <input id="note" type="text" maxlength="2000" x-model="note" :disabled="running()" placeholder="給模型的提醒，例如：數字要照原頁抄">
+            <button class="btn btn-outline" @click="redo()" :disabled="busy || running()">重做</button>
+            <button class="btn btn-primary" x-show="view === 'edit' || dirty()" @click="save()" :disabled="busy || running() || !dirty()"
+                    x-text="busy ? '儲存中…' : '儲存修改'"></button>
+            <button class="btn btn-primary" x-show="view === 'read' && !dirty() && p.xhtml" @click="approve()" :disabled="busy || running() || approved()"
+                    x-text="approved() ? '已核准' : '這樣沒問題，核准'"></button>
+        </div>
+    </template>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const pageData = {{ data|tojson }};
+</script>
+<script src="{{ url_for('static', filename='conversion.js') }}"></script>
+{% endblock %}

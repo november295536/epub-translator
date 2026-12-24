@@ -1,5 +1,5 @@
 """Phase 7 part A: runtime control (cancel, run-level errors, debounced
-saves), the second backend (CopilotCLI) and the backend contract."""
+saves) and the choice of the provider."""
 
 import json
 import os
@@ -22,13 +22,11 @@ from src.core.translator import (
     TRANSIENT_BACKOFF_SECONDS, TranslationEngine, translate_segment, wait_or_cancel,
 )
 from src.llm import (
-    AuthError, BackendUnavailableError, CancelledError, LLMError, LLMRequest, LLMResponse,
-    Message, RateLimitError, RefusalError, TransientError, Usage,
+    AuthError, BackendUnavailableError, CancelledError, LLMError,
+    RateLimitError, RefusalError, TransientError,
 )
-from src.llm.claude_cli import ClaudeCLI
-from src.llm.cli import CLIBackend, ProcessResult
-from src.llm.cli import run_process as real_run_process
-from src.llm.copilot_cli import PLUGIN_DIR, CopilotCLI
+from src.llm.copilot_sdk import CopilotSDK
+from src.llm.claude_sdk import ClaudeSDK
 from src.llm.fake import FakeBackend
 from src.web import tasks as tasks_module
 from src.web.tasks import TaskManager
@@ -60,18 +58,6 @@ def _wait(predicate, timeout=20):
     while not predicate():
         assert time.monotonic() < deadline, 'timed out waiting'
         time.sleep(0.01)
-
-
-def _gone(pid, wait=10):
-    """True when pid is no process within `wait` s (killed and reaped)."""
-    deadline = time.monotonic() + wait
-    while time.monotonic() < deadline:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return True
-        time.sleep(0.02)
-    return False
 
 
 def _ticks(task, n=3):
@@ -111,46 +97,30 @@ def clock(monkeypatch):
     return c
 
 
-class SleeperBackend(CLIBackend):
-    """Runs a real short-lived child: a Python interpreter that writes its
-    PID and sleeps (stands in for a model call in flight)."""
-    name = 'sleeper'
-    default_model = 'm'
-    auth_hint = ''
-    capabilities = ClaudeCLI.capabilities
+class SleeperBackend(FakeBackend):
+    """Its calls stay in flight until they are cancelled."""
 
-    def __init__(self, pid_dir, seconds=60):
-        self.pid_dir = pid_dir
-        self.seconds = seconds
-        self.started = 0
+    def __init__(self):
+        super().__init__()
+        self.ended = []
         self.lock = threading.Lock()
 
-    def build_command(self, prompt, request):
+    def complete(self, request, cancel):
         with self.lock:
-            self.started += 1
-            pid_file = os.path.join(self.pid_dir, f'{self.started}.pid')
-        return [sys.executable, '-c',
-                f'import os,time; open({pid_file!r},"w").write(str(os.getpid())); '
-                f'time.sleep({self.seconds})']
+            call = len(self.ended)
+            self.ended.append(threading.Event())
+        try:
+            assert cancel.wait(60), 'never cancelled'
+            raise CancelledError('cancelled')
+        finally:
+            self.ended[call].set()
 
-    def parse_output(self, result, request):
-        return LLMResponse(text=result.stdout, stop_reason='complete', usage=None,
-                           model=request.model)
+    def calls(self):
+        return len(self.ended)
 
-    def classify_error(self, result, prompt=''):
-        return None
-
-    def list_models(self):
-        return []
-
-    def pids(self):
-        out = []
-        for name in sorted(os.listdir(self.pid_dir)):
-            with open(os.path.join(self.pid_dir, name)) as f:
-                text = f.read()
-            if text:
-                out.append(int(text))
-        return out
+    def gone(self, call=None):
+        """The call (default: every one) ended."""
+        return all(e.wait(10) for e in (self.ended if call is None else [self.ended[call]]))
 
 
 # --- 1. stop and pause end the call in flight ------------------------------------
@@ -158,24 +128,20 @@ class SleeperBackend(CLIBackend):
 class TestStopKillsCallInFlight:
 
     @pytest.fixture
-    def sleeper(self, tmp_path, monkeypatch):
-        monkeypatch.setattr('src.llm.cli.run_process', real_run_process)  # a real child
-        pid_dir = tmp_path / 'pids'
-        pid_dir.mkdir()
-        return SleeperBackend(str(pid_dir))
+    def sleeper(self):
+        return SleeperBackend()
 
     def test_stop(self, tmp_path, fresh_tm, sleeper):
         path = _make_project(tmp_path / 'projects', n=2)
         with use_fake_backend(sleeper):
             task = fresh_tm.start_translation(PROJECT, str(tmp_path / 'projects'))
-            _wait(lambda: sleeper.pids())
-            pid = sleeper.pids()[0]
+            _wait(lambda: sleeper.calls())
             fresh_tm.stop_translation(PROJECT)
             task._coordinator.join(timeout=20)
         assert not task.threads_alive()  # returned within the bound
-        assert _gone(pid)
+        assert sleeper.gone(0)
         assert task.state == 'stopped'
-        assert sleeper.started == 1
+        assert sleeper.calls() == 1
         # the segment in flight is pending again, nothing stored
         assert _statuses(path) == [SegmentStatus.PENDING, SegmentStatus.PENDING]
         assert not os.path.exists(os.path.join(path, 'log', 'failed'))
@@ -184,21 +150,20 @@ class TestStopKillsCallInFlight:
         path = _make_project(tmp_path / 'projects', n=1)
         with use_fake_backend(sleeper):
             task = fresh_tm.start_translation(PROJECT, str(tmp_path / 'projects'))
-            _wait(lambda: sleeper.pids())
-            pid = sleeper.pids()[0]
+            _wait(lambda: sleeper.calls())
             assert fresh_tm.pause_translation(PROJECT)
-            assert _gone(pid)
+            assert sleeper.gone(0)
             assert task.state == 'paused' and task.completed == 0
             assert _statuses(path) == [SegmentStatus.PENDING]
             # back in the queue (the worker puts it back once its call has ended)
             _wait(lambda: task.segment_queue.qsize() == 1)
             # resumed: the segment is sent again (a new child)
             assert fresh_tm.resume_translation(PROJECT)
-            _wait(lambda: len(sleeper.pids()) == 2)
+            _wait(lambda: sleeper.calls() == 2)
             assert not task.cancel_event.is_set()
             fresh_tm.stop_translation(PROJECT)
             task._coordinator.join(timeout=20)
-        assert all(_gone(p) for p in sleeper.pids())
+        assert sleeper.gone()
         assert _statuses(path) == [SegmentStatus.PENDING]
 
     def test_cli_interrupt_in_parallel_run(self, tmp_path, sleeper, monkeypatch):
@@ -208,7 +173,7 @@ class TestStopKillsCallInFlight:
         answered = FakeBackend(responder=lambda r: like(r, '譯'))
 
         class Mixed:
-            name, default_model, auth_hint = 'mixed', 'm', ''
+            name, label, default_model = 'mixed', 'Mixed', 'm'
             capabilities = answered.capabilities
 
             def list_models(self):
@@ -216,7 +181,7 @@ class TestStopKillsCallInFlight:
 
             def complete(self, request, cancel):
                 if '>Line 1.<' in request.messages[0].content:
-                    _wait(lambda: sleeper.pids())  # answer once the other is in flight
+                    _wait(lambda: sleeper.calls())  # answer once the other is in flight
                     return answered.complete(request, cancel)
                 return sleeper.complete(request, cancel)
 
@@ -232,27 +197,9 @@ class TestStopKillsCallInFlight:
                                                         '--workers', '2'])
         assert result.exit_code == 1 and 'Aborted!' in result.output  # click's Ctrl-C
         assert '正在停止進行中的段落' in result.output
-        assert _gone(sleeper.pids()[0])
+        assert sleeper.gone(0)
         # the received result was saved; the one in flight stays pending
         assert _statuses(path) == [SegmentStatus.TRANSLATED, SegmentStatus.PENDING]
-
-    def test_run_process_kills_on_cancel_set_later(self, tmp_path, monkeypatch, sleeper):
-        cancel = threading.Event()
-        errors = []
-
-        def call():
-            try:
-                sleeper.complete(LLMRequest('', [Message('user', 'x')], 'm', 60), cancel)
-            except CancelledError as e:
-                errors.append(e)
-
-        t = threading.Thread(target=call)
-        t.start()
-        _wait(lambda: sleeper.pids())
-        cancel.set()
-        t.join(timeout=20)
-        assert not t.is_alive() and len(errors) == 1
-        assert _gone(sleeper.pids()[0])
 
 
 # --- 2. run-level errors -----------------------------------------------------------
@@ -605,224 +552,15 @@ class TestWebFlushBeforeLockRelease:
                                                                             'c1_seg0002']
 
 
-# --- 4. the backend contract (every backend, fake process) ------------------------
-
-def _copilot_ok(text, tokens=(10, 3)):
-    events = [
-        {'type': 'session.start', 'data': {'context': {'cwd': '/tmp'}}},
-        {'type': 'assistant.message', 'data': {'content': 'draft'}},
-        {'type': 'assistant.message', 'data': {'content': text, 'model': 'm'}},
-        {'type': 'session.usage_checkpoint', 'data': {'accountingSnapshot': {'modelMetrics': {
-            'm': {'usage': {'inputTokens': tokens[0], 'outputTokens': tokens[1]}}}},
-            # Phase 9: the system prompt was replaced (as the plugin does)
-            'promptCacheBreakState': [{'conversation': 'main', 'models': {'m': {
-                'system_segments': [{'segment': 'agent_replacement', 'hash': 'h', 'tokens': 14}],
-            }}}]}},
-        {'type': 'result', 'exitCode': 0},
-    ]
-    return ProcessResult(0, '\n'.join(json.dumps(e) for e in events) + '\n', '')
-
-
-def _copilot_error(message, error_type='query', code=1):
-    events = [{'type': 'session.start', 'data': {}},
-              {'type': 'session.error', 'data': {'errorType': error_type, 'message': message}},
-              {'type': 'result', 'exitCode': code}]
-    return ProcessResult(code, '\n'.join(json.dumps(e) for e in events), '')
-
-
-# Per backend: the program, a successful run answering 'ANSWER', and runs
-# that stand for each failure kind, in the backend's own format
-CONTRACT = {
-    'claude-cli': {
-        'cls': ClaudeCLI, 'program': 'claude',
-        'ok': ProcessResult(0, 'ANSWER', ''),
-        'long_ok_quoting_limit': ProcessResult(0, 'ANSWER ' + 'x' * 400 + " You've hit your limit", ''),
-        'rate_limit': ProcessResult(1, '', "You've hit your limit · resets 8pm"),
-        'auth': ProcessResult(1, '', 'OAuth token has expired'),
-        'transient': ProcessResult(1, '', 'connection reset'),
-    },
-    'copilot-cli': {
-        'cls': CopilotCLI, 'program': 'copilot',
-        'ok': _copilot_ok('ANSWER'),
-        'long_ok_quoting_limit': _copilot_ok("ANSWER You've hit your rate limit."),
-        'rate_limit': _copilot_error("You've hit the rate limit for this model."),
-        'auth': _copilot_error('Not authenticated: run copilot login', 'authentication'),
-        'transient': _copilot_error('Execution failed: socket hang up'),
-    },
-}
-
-
-@pytest.fixture(params=sorted(CONTRACT))
-def contract(request, monkeypatch):
-    case = CONTRACT[request.param]
-    calls = []
-
-    def run(result):
-        def fake_run(cmd, **kwargs):
-            calls.append((cmd, kwargs))
-            return result
-        monkeypatch.setattr('src.llm.cli.run_process', fake_run)
-
-    return case, case['cls'](), run, calls
-
-
-def _req(prompt='PROMPT TEXT', model='some-model', system=''):
-    return LLMRequest(system=system, messages=[Message('user', prompt)], model=model, timeout=9)
-
-
-class TestBackendContract:
-    """What every backend does, checked on each with a fake process."""
-
-    def test_registered_with_models(self, contract):
-        case, backend, _, _ = contract
-        assert llm.BACKENDS[backend.name] is case['cls']
-        aliases = [m.alias for m in backend.list_models()]
-        assert aliases and backend.default_model in aliases
-        assert backend.auth_hint
-
-    def test_success(self, contract):
-        case, backend, run, calls = contract
-        run(case['ok'])
-        cancel = threading.Event()
-        response = backend.complete(_req(), cancel)
-        assert response.text == 'ANSWER' and response.model == 'some-model'
-        assert response.stop_reason == 'complete'
-        assert (response.usage is not None) == backend.capabilities.reports_usage
-        cmd, kwargs = calls[0]
-        assert cmd[0] == case['program']
-        assert 'PROMPT TEXT' in cmd and cmd[cmd.index('--model') + 1] == 'some-model'
-        assert kwargs['cancel'] is cancel and kwargs['timeout'] == 9
-        assert kwargs['cwd'] and isinstance(kwargs['env'], dict)
-
-    def test_system_prompt_flattened(self, contract):
-        case, backend, run, calls = contract
-        run(case['ok'])
-        backend.complete(_req(system='RULES'), threading.Event())
-        assert 'RULES\n\nPROMPT TEXT' in calls[0][0]
-
-    def test_reply_quoting_a_limit_is_a_reply(self, contract):
-        case, backend, run, _ = contract
-        run(case['long_ok_quoting_limit'])
-        assert backend.complete(_req(), threading.Event()).text.startswith('ANSWER')
-
-    @pytest.mark.parametrize('kind, error', [('rate_limit', RateLimitError), ('auth', AuthError),
-                                             ('transient', TransientError)])
-    def test_failures_classified(self, contract, kind, error):
-        case, backend, run, _ = contract
-        run(case[kind])
-        with pytest.raises(LLMError) as info:
-            backend.complete(_req(), threading.Event())
-        assert type(info.value) is error
-        assert info.value.raw  # the output, for the diagnostics
-
-    def test_timeout_and_missing_program(self, contract, monkeypatch):
-        import subprocess
-        _, backend, _, _ = contract
-
-        def timeout(cmd, **kwargs):
-            raise subprocess.TimeoutExpired(cmd, 9)
-
-        monkeypatch.setattr('src.llm.cli.run_process', timeout)
-        with pytest.raises(TransientError):
-            backend.complete(_req(), threading.Event())
-
-        def missing(cmd, **kwargs):
-            raise FileNotFoundError(cmd[0])
-
-        monkeypatch.setattr('src.llm.cli.run_process', missing)
-        with pytest.raises(BackendUnavailableError):
-            backend.complete(_req(), threading.Event())
-
-
-class TestCopilotCLI:
-
-    def test_command(self):
-        cmd = CopilotCLI().build_command('PROMPT', _req(model='gpt-x'))
-        assert cmd == ['copilot', '-p', 'PROMPT', '--model', 'gpt-x', '--output-format', 'json',
-                       '--available-tools', 'none', '--no-custom-instructions',
-                       '--disable-builtin-mcps', '--no-ask-user', '--no-auto-update',
-                       '--experimental', '--plugin-dir', PLUGIN_DIR]  # Phase 9
-        assert '--model' not in CopilotCLI().build_command('P', _req(model=''))
-
-    def test_identity(self):
-        from src.llm import Capabilities
-        backend = CopilotCLI()
-        assert backend.name == 'copilot-cli' and backend.default_model == 'claude-sonnet-5.5'
-        assert backend.capabilities == Capabilities(
-            separate_system=False, multi_turn=False, reports_usage=True,
-            sampling_params=False, suggested_concurrency=1)
-        assert [m.alias for m in backend.list_models()] == [
-            'claude-sonnet-5.5', 'claude-sonnet-5', 'claude-opus-5.5', 'claude-haiku-5.5',
-            'claude-haiku-4.5', 'gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-sol', 'gpt-6.1-terra',
-            'gpt-6-sol', 'gpt-6-luna', 'gpt-6-astra', 'gpt-5.6-sol', 'gpt-5.6-luna',
-            'gemini-4-carbon', 'gemini-4-argon', 'gemini-4-hydrogen', 'gemini-3.8-flash',
-            'grok-4.7', 'grok-4.6']
-        assert backend.auth_hint == '請在終端執行 copilot login 重新登入'
-
-    def test_parse_last_message_and_usage(self):
-        result = _copilot_ok('最後', tokens=(2160, 214))
-        response = CopilotCLI().parse_output(result, _req(model='m'))
-        assert response == LLMResponse('最後', 'complete', Usage(2160, 214), 'm')
-
-    def test_usage_summed_over_models_and_missing(self):
-        events = [{'type': 'session.usage_checkpoint', 'data': {'accountingSnapshot': {
-            'modelMetrics': {'a': {'usage': {'inputTokens': 1, 'outputTokens': 2}},
-                             'b': {'usage': {'inputTokens': 10, 'outputTokens': 20}}}}}},
-                  'not json', {'type': 'assistant.message', 'data': {'content': 'x'}}]
-        text = '\n'.join(e if isinstance(e, str) else json.dumps(e) for e in events)
-        response = CopilotCLI().parse_output(ProcessResult(0, text, ''), _req())
-        assert response.usage == Usage(11, 22) and response.text == 'x'
-        bad = json.dumps({'type': 'session.usage_checkpoint', 'data': {'accountingSnapshot': {
-            'modelMetrics': {'a': {'usage': {'inputTokens': 'many'}}}}}})
-        assert CopilotCLI().parse_output(ProcessResult(0, bad, ''), _req()).usage is None
-        none = json.dumps({'type': 'session.usage_checkpoint', 'data': {'accountingSnapshot': {
-            'modelMetrics': {}}}})
-        assert CopilotCLI().parse_output(ProcessResult(0, none, ''), _req()).usage is None
-        empty = json.dumps({'type': 'session.usage_checkpoint', 'data': {}})
-        assert CopilotCLI().parse_output(ProcessResult(0, empty, ''), _req()).usage is None
-        assert CopilotCLI().parse_output(ProcessResult(0, '[1]\n', ''), _req()).text == ''
-
-    def test_no_message_is_an_empty_reply(self):
-        response = CopilotCLI().parse_output(ProcessResult(0, '', ''), _req())
-        assert response.text == '' and response.usage is None
-
-    @pytest.mark.parametrize('result, error, message', [
-        (_copilot_error('Execution failed: Model "x" is not available.'),
-         BackendUnavailableError, 'copilot CLI: query Execution failed: Model "x" is not available.'),
-        (_copilot_error('Response was filtered by the content filter'), RefusalError,
-         'copilot CLI: query Response was filtered by the content filter'),
-        (_copilot_error("You've reached your weekly rate limit."), RateLimitError,
-         "copilot CLI: query You've reached your weekly rate limit."),
-        (ProcessResult(1, '', '\nExecution failed: Rate limited.\n'), RateLimitError,
-         'copilot CLI: Execution failed: Rate limited.'),
-        (_copilot_error('Unauthorized', 'authentication'), AuthError,
-         'Copilot CLI 認證失敗，請在終端執行 copilot login 重新登入：authentication Unauthorized'),
-        # review round 1, G: plain text on stdout is the message
-        (ProcessResult(2, 'garbage', ''), TransientError, 'copilot CLI exited with code 2: garbage'),
-        (_copilot_error('boom', code=0), TransientError,
-         'copilot CLI exited with code 0: query boom'),
-    ])
-    def test_classification(self, result, error, message):
-        found = CopilotCLI().classify_error(result, 'prompt')
-        assert type(found) is error and str(found) == message
-
-    def test_success_is_no_error(self):
-        assert CopilotCLI().classify_error(_copilot_ok('rate limit in the reply')) is None
-
-    def test_error_text_bounded(self):
-        found = CopilotCLI().classify_error(_copilot_error('y' * 2000))
-        assert len(str(found)) < 600
-
-
 # --- 5. backend selection ----------------------------------------------------------
 
 class TestBackendSelection:
 
     def test_backend_for(self):
-        assert isinstance(llm.backend_for('copilot-cli'), CopilotCLI)
-        assert isinstance(llm.backend_for('claude-cli'), ClaudeCLI)
-        assert isinstance(llm.backend_for(None), ClaudeCLI)
-        with pytest.raises(ValueError, match="unknown backend: 'x'"):
+        assert isinstance(llm.backend_for('copilot'), CopilotSDK)
+        assert isinstance(llm.backend_for('claude'), ClaudeSDK)
+        assert isinstance(llm.backend_for(None), ClaudeSDK)
+        with pytest.raises(ValueError, match="unknown provider: 'x'"):
             llm.backend_for('x')
         fake = FakeBackend()
         with use_fake_backend(fake):
@@ -834,13 +572,13 @@ class TestBackendSelection:
         pm.load()
         assert pm.data.backend is None
         assert 'backend' not in json.loads(pm.to_json())  # existing files unchanged
-        pm.set_model('gpt-6.2-sol', backend='copilot-cli')
+        pm.set_model('gpt-6.2-sol', backend='copilot')
         pm.save()
-        assert json.loads(pm.to_json())['backend'] == 'copilot-cli'
+        assert json.loads(pm.to_json())['backend'] == 'copilot'
         pm.load()
-        assert (pm.data.backend, pm.data.model) == ('copilot-cli', 'gpt-6.2-sol')
+        assert (pm.data.backend, pm.data.model) == ('copilot', 'gpt-6.2-sol')
         pm.set_model('claude-haiku-4.5')  # the backend stays
-        assert pm.data.backend == 'copilot-cli'
+        assert pm.data.backend == 'copilot'
         with pytest.raises(ValueError):
             pm.set_model('m', backend='nope')
         assert pm.data.model == 'claude-haiku-4.5'
@@ -853,7 +591,7 @@ class TestBackendSelection:
         raw['backend'] = value
         with open(os.path.join(path, 'project.json'), 'w', encoding='utf-8') as f:
             json.dump(raw, f)
-        with pytest.raises(ValueError, match='unknown backend'):
+        with pytest.raises(ValueError, match='unknown provider'):
             ProjectManager(path).load()
 
     def test_default_model_of_the_backend_when_none_stored(self, tmp_path):
@@ -861,91 +599,79 @@ class TestBackendSelection:
         with open(os.path.join(path, 'project.json'), encoding='utf-8') as f:
             raw = json.load(f)
         del raw['model']
-        raw['backend'] = 'copilot-cli'
+        raw['backend'] = 'copilot'
         with open(os.path.join(path, 'project.json'), 'w', encoding='utf-8') as f:
             json.dump(raw, f)
-        assert ProjectManager(path).load().model == 'claude-sonnet-5.5'
+        assert ProjectManager(path).load().model == 'gpt-6.2-sol'
 
     def test_cli_backend_option(self, tmp_path, monkeypatch):
         path = _make_project(tmp_path, n=1)
         fake = FakeBackend(responder=lambda r: like(r, '譯'))
-        monkeypatch.setitem(llm.BACKENDS, 'copilot-cli', lambda: fake)
+        monkeypatch.setitem(llm.BACKENDS, 'copilot', lambda: fake)
         runner = CliRunner()
         result = runner.invoke(translate.cli, ['start', '--project', path, '--backend',
-                                               'copilot-cli', '--model', 'sonnet'])
+                                               'copilot', '--model', 'sonnet'])
         assert result.exit_code == 2
         assert "Invalid value for '--model' / '-m': 無效的模型：sonnet，可用模型：fake-model" \
             in result.output
         result = runner.invoke(translate.cli, ['start', '--project', path,
-                                               '--backend', 'copilot-cli'])
+                                               '--backend', 'copilot'])
         assert result.exit_code == 0, result.output
-        assert '使用模型：fake-model（copilot-cli）' in result.output
+        assert '使用模型：fake-model（copilot）' in result.output
         assert [r.model for r in fake.requests] == ['fake-model']
         pm = ProjectManager(path)
         pm.load()
-        assert (pm.data.backend, pm.data.model) == ('copilot-cli', 'fake-model')
+        assert (pm.data.backend, pm.data.model) == ('copilot', 'fake-model')
         # a later --model is checked against the stored backend
         result = runner.invoke(translate.cli, ['start', '--project', path, '--model', 'opus'])
         assert result.exit_code == 2 and '無效的模型：opus，可用模型：fake-model' in result.output
 
     def test_cli_backend_choices(self):
         result = CliRunner().invoke(translate.cli, ['start', '--backend', 'nope'])
-        assert result.exit_code == 2 and "'claude-cli', 'copilot-cli'" in result.output
+        assert result.exit_code == 2 and "'copilot', 'claude'" in result.output
 
     def test_web_model_api(self, tmp_path):
         from src.web.server import create_app
         _make_project(tmp_path, n=1)
         client = create_app(projects_dir=str(tmp_path)).test_client()
         data = client.get(f'/api/projects/{PROJECT}/model').get_json()
-        assert data['backend'] == 'claude-cli' and data['current'] == 'sonnet'
-        assert [b['name'] for b in data['backends']] == ['claude-cli', 'copilot-cli', 'copilot-sdk']
-        assert data['backends'][1]['models'][0]['alias'] == 'claude-sonnet-5.5'
+        assert data['backend'] == 'claude' and data['current'] == 'sonnet'
+        assert [(p['name'], p['label'], p['default_model']) for p in data['providers']] == [
+            ('copilot', 'Copilot', 'gpt-6.2-sol'), ('claude', 'Claude', 'sonnet')]
+        assert data['providers'][0]['models'][0]['alias'] == 'claude-sonnet-5.6'
         answer = client.put(f'/api/projects/{PROJECT}/model',
-                            json={'model': 'gpt-6.2-sol', 'backend': 'copilot-cli'})
+                            json={'model': 'gpt-6.2-sol', 'backend': 'copilot'})
         assert answer.status_code == 200
         assert answer.get_json() == {'status': 'ok', 'model': 'gpt-6.2-sol',
-                                     'backend': 'copilot-cli', 'effort': 'low',
+                                     'backend': 'copilot', 'effort': 'low',
                                      'efforts': ['low', 'medium', 'high', 'xhigh', 'max'], 'timeout': 180,
                                      'note': ''}
         stored = ProjectManager(os.path.join(str(tmp_path), PROJECT))
         stored.load()
-        assert (stored.data.backend, stored.data.model) == ('copilot-cli', 'gpt-6.2-sol')
+        assert (stored.data.backend, stored.data.model) == ('copilot', 'gpt-6.2-sol')
         data = client.get(f'/api/projects/{PROJECT}/model').get_json()
-        assert data['backend'] == 'copilot-cli'
-        assert data['available'][0]['alias'] == 'claude-sonnet-5.5'
+        assert data['backend'] == 'copilot'
         # a Claude alias is not a Copilot model; the stored backend is kept
         answer = client.put(f'/api/projects/{PROJECT}/model', json={'model': 'sonnet'})
         assert answer.status_code == 400 and 'claude-sonnet-5.5' in answer.get_json()['error']
         answer = client.put(f'/api/projects/{PROJECT}/model',
                             json={'model': 'sonnet', 'backend': 'nope'})
-        assert answer.status_code == 400 and answer.get_json()['error'] == '無效的後端：nope'
+        assert answer.status_code == 400 and answer.get_json()['error'] == '無效的供應商：nope，可用：copilot, claude'
         answer = client.put(f'/api/projects/{PROJECT}/model',
-                            json={'model': 'sonnet', 'backend': 'claude-cli'})
-        assert answer.get_json()['backend'] == 'claude-cli'
+                            json={'model': 'sonnet', 'backend': 'claude'})
+        assert answer.get_json()['backend'] == 'claude'
 
     def test_worker_uses_the_project_backend(self, tmp_path, fresh_tm, monkeypatch):
         path = _make_project(tmp_path / 'projects', n=1)
         pm = ProjectManager(path)
         pm.load()
-        pm.set_model('fake-model', backend='copilot-cli')
+        pm.set_model('fake-model', backend='copilot')
         pm.save()
         fake = FakeBackend(responder=lambda r: like(r, '譯'))
-        monkeypatch.setitem(llm.BACKENDS, 'copilot-cli', lambda: fake)
+        monkeypatch.setitem(llm.BACKENDS, 'copilot', lambda: fake)
         task = fresh_tm.start_translation(PROJECT, str(tmp_path / 'projects'))
         task._coordinator.join(timeout=20)
         assert task.state == 'completed' and len(fake.requests) == 1
-
-
-# --- 6. CLI lean flags ------------------------------------------------------------
-
-class TestClaudeLeanFlags:
-
-    def test_flags(self):
-        from src.llm.claude_cli import LEAN_FLAGS, SYSTEM_PROMPT
-        assert SYSTEM_PROMPT == '你是一位專業的英文翻譯。'
-        assert LEAN_FLAGS == ('--system-prompt', SYSTEM_PROMPT, '--tools', '',
-                              '--strict-mcp-config', '--setting-sources', '',
-                              '--no-session-persistence')
 
 
 # --- mutation survivors (run 1) ----------------------------------------------------
@@ -958,22 +684,8 @@ class TestPhase7Survivors:
 
     def test_default_model_of_a_backend(self):
         from src.core.translator import default_model
-        assert default_model('copilot-cli') == 'claude-sonnet-5.5'
+        assert default_model('copilot') == 'gpt-6.2-sol'
         assert default_model() == 'sonnet'
-
-    def test_copilot_data_that_is_not_an_object(self):
-        events = [{'type': 'assistant.message', 'data': ['not', 'an', 'object']},
-                  {'type': 'session.error', 'data': 'text'}]
-        text = '\n'.join(json.dumps(e) for e in events)
-        result = ProcessResult(1, text, '')
-        assert CopilotCLI().parse_output(result, _req()).text == ''
-        assert str(CopilotCLI().classify_error(result)) == 'copilot CLI exited with code 1: '
-
-    def test_copilot_errors_joined(self):
-        result = _copilot_error('first')
-        result = ProcessResult(1, result.stdout, 'second')
-        assert str(CopilotCLI().classify_error(result)) == \
-            'copilot CLI exited with code 1: query first | second'
 
     def test_web_time_window_saves_while_running(self, tmp_path, fresh_tm, clock):
         path = _make_project(tmp_path / 'projects', n=2)
@@ -1033,16 +745,16 @@ class TestPhase7Survivors:
         caplog.set_level(logging.INFO, logger='src.web.tasks')
         _make_project(tmp_path / 'projects', n=2)
         other = FakeBackend(responder=lambda r: like(r, '乙'))
-        monkeypatch.setitem(llm.BACKENDS, 'copilot-cli', lambda: other)
         holder, ready = {}, threading.Event()
 
         def first(request):
             assert ready.wait(10)
-            holder['task'].pm.set_model('fake-model', backend='copilot-cli')
+            holder['task'].pm.set_model('fake-model', backend='copilot')
             return like(request, '甲')
 
         default = FakeBackend(responder=first)
         with use_fake_backend(default):
+            monkeypatch.setitem(llm.BACKENDS, 'copilot', lambda: other)
             fresh_tm.tasks.clear()
             task = fresh_tm.start_translation(PROJECT, str(tmp_path / 'projects'))
             holder['task'] = task
@@ -1083,24 +795,21 @@ class TestRound1CancelGenerations:
     pause stays cancelled."""
 
     def test_quick_resume_does_not_revive_the_old_call(self, tmp_path, fresh_tm, monkeypatch):
-        monkeypatch.setattr('src.llm.cli.run_process', real_run_process)
-        pid_dir = tmp_path / 'pids'
-        pid_dir.mkdir()
-        sleeper = SleeperBackend(str(pid_dir))
+        sleeper = SleeperBackend()
         path = _make_project(tmp_path / 'projects', n=1)
         with use_fake_backend(sleeper):
             task = fresh_tm.start_translation(PROJECT, str(tmp_path / 'projects'))
-            _wait(lambda: sleeper.pids())
+            _wait(lambda: sleeper.calls())
             first = task.cancel_event
             assert fresh_tm.pause_translation(PROJECT)
             assert fresh_tm.resume_translation(PROJECT)  # at once
             assert first.is_set() and task.cancel_event is not first
             assert not task.cancel_event.is_set()
-            assert _gone(sleeper.pids()[0])
-            _wait(lambda: len(sleeper.pids()) == 2)  # sent again, new child
+            assert sleeper.gone(0)
+            _wait(lambda: sleeper.calls() == 2)  # sent again
             fresh_tm.stop_translation(PROJECT)
             task._coordinator.join(timeout=20)
-        assert all(_gone(p) for p in sleeper.pids())
+        assert sleeper.gone()
         assert _statuses(path) == [SegmentStatus.PENDING]
 
 
@@ -1599,8 +1308,8 @@ class TestRound1BackendKey:
         path = _make_project(tmp_path, n=1)
         client = create_app(projects_dir=str(tmp_path)).test_client()
         answer = client.put(f'/api/projects/{PROJECT}/model',
-                            json={'model': 'opus', 'backend': 'claude-cli'})
-        assert answer.get_json() == {'status': 'ok', 'model': 'opus', 'backend': 'claude-cli',
+                            json={'model': 'opus', 'backend': 'claude'})
+        assert answer.get_json() == {'status': 'ok', 'model': 'opus', 'backend': 'claude',
                                      'effort': 'low', 'efforts': ['low', 'medium', 'high', 'xhigh', 'max'],
                                      'timeout': 180, 'note': ''}
         with open(os.path.join(path, 'project.json'), encoding='utf-8') as f:
@@ -1612,7 +1321,7 @@ class TestRound1BackendKey:
         from src.web.server import create_app
         _make_project(tmp_path, n=1)
         client = create_app(projects_dir=str(tmp_path)).test_client()
-        for value in (['claude-cli'], {'a': 1}, 3):
+        for value in (['claude'], {'a': 1}, 3):
             answer = client.put(f'/api/projects/{PROJECT}/model',
                                 json={'model': 'opus', 'backend': value})
             assert answer.status_code == 400
@@ -1621,15 +1330,15 @@ class TestRound1BackendKey:
         path = _make_project(tmp_path, n=1)
         pm = ProjectManager(path)
         pm.load()
-        pm.set_model('gpt-6.2-sol', backend='copilot-cli')
+        pm.set_model('gpt-6.2-sol', backend='copilot')
         pm.save()
         pm.mark_translated('c1_seg0001', '<p>譯</p>')  # nothing to translate
         pm.save()
         result = CliRunner().invoke(translate.cli, ['start', '--project', path,
-                                                    '-b', 'copilot-cli'])
+                                                    '-b', 'copilot'])
         assert result.exit_code == 0, result.output
         pm.load()
-        assert (pm.data.backend, pm.data.model) == ('copilot-cli', 'gpt-6.2-sol')
+        assert (pm.data.backend, pm.data.model) == ('copilot', 'gpt-6.2-sol')
 
     def test_cli_implicit_backend_writes_no_key(self, tmp_path):
         path = _make_project(tmp_path, n=1)
@@ -1638,82 +1347,11 @@ class TestRound1BackendKey:
         pm.mark_translated('c1_seg0001', '<p>譯</p>')
         pm.save()
         result = CliRunner().invoke(translate.cli, ['start', '--project', path,
-                                                    '-b', 'claude-cli', '-m', 'opus'])
+                                                    '-b', 'claude', '-m', 'opus'])
         assert result.exit_code == 0, result.output
         with open(os.path.join(path, 'project.json'), encoding='utf-8') as f:
             raw = json.load(f)
         assert raw['model'] == 'opus' and 'backend' not in raw
-
-
-class TestRound1Copilot:
-    """Items 11 and G."""
-
-    def _events(self, *events, code=0, stderr=''):
-        return ProcessResult(code, '\n'.join(json.dumps(e) for e in events), stderr)
-
-    REPLY = {'type': 'assistant.message', 'data': {'content': '譯文'}}
-    # Phase 9: a successful run also reports that the system prompt was replaced
-    REPLACED = json.loads(_copilot_ok('x').stdout.splitlines()[3])
-
-    def test_error_beside_a_reply(self):
-        result = self._events(self.REPLY, self.REPLACED, {'type': 'session.error', 'data': {
-            'errorType': 'query', 'message': 'telemetry upload failed'}})
-        assert CopilotCLI().classify_error(result) is None
-        result = self._events(self.REPLY, self.REPLACED, {'type': 'session.error', 'data': {
-            'errorType': 'query', 'message': 'Model "x" is not available'}})
-        assert CopilotCLI().classify_error(result) is None
-        limited = self._events(self.REPLY, {'type': 'session.error', 'data': {
-            'errorType': 'query', 'message': "You've hit your rate limit."}})
-        assert type(CopilotCLI().classify_error(limited)) is RateLimitError
-        auth = self._events(self.REPLY, {'type': 'session.error', 'data': {
-            'errorType': 'authentication', 'message': 'not authenticated'}})
-        assert type(CopilotCLI().classify_error(auth)) is AuthError
-
-    def test_error_without_a_reply_is_classified(self):
-        result = self._events({'type': 'session.error', 'data': {'message': 'socket hang up'}})
-        found = CopilotCLI().classify_error(result)
-        assert type(found) is TransientError
-        assert str(found) == 'copilot CLI exited with code 0: socket hang up'
-
-    def test_filtered_alone_is_not_a_refusal(self):
-        result = self._events({'type': 'session.error', 'data': {
-            'message': 'results filtered by policy'}}, code=1)
-        assert type(CopilotCLI().classify_error(result)) is TransientError
-
-    def test_plain_stdout_only_without_error_events(self):
-        result = ProcessResult(1, 'plain text\n{"type": "x"}\nmore', '')
-        assert str(CopilotCLI().classify_error(result)) == \
-            'copilot CLI exited with code 1: plain text more'
-        with_event = self._events({'type': 'session.error', 'data': {'message': 'boom'}},
-                                  code=1)
-        with_event = ProcessResult(1, with_event.stdout + '\nnoise', '')
-        assert str(CopilotCLI().classify_error(with_event)) == \
-            'copilot CLI exited with code 1: boom'
-
-    def test_emails_redacted_in_message_and_raw(self, monkeypatch):
-        output = self._events({'type': 'session.error', 'data': {
-            'message': 'Account someone.x@example.org cannot use this'}}, code=1,
-            stderr='signed in as a-b@mail.example.com')
-        monkeypatch.setattr('src.llm.cli.run_process', lambda cmd, **kw: output)
-        with pytest.raises(TransientError) as info:
-            CopilotCLI().complete(_req(), threading.Event())
-        assert '@' not in str(info.value) and '@' not in info.value.raw
-        assert str(info.value) == ('copilot CLI exited with code 1: Account <redacted> cannot '
-                                   'use this | signed in as <redacted>')
-        assert '<redacted>' in info.value.raw
-
-    def test_timeout_output_redacted(self, monkeypatch):
-        import subprocess
-
-        def timeout(cmd, **kwargs):
-            raise subprocess.TimeoutExpired(cmd, 9, output='x@y.io', stderr='')
-        monkeypatch.setattr('src.llm.cli.run_process', timeout)
-        with pytest.raises(TransientError) as info:
-            CopilotCLI().complete(_req(), threading.Event())
-        assert info.value.raw == '<redacted>'
-
-    def test_claude_keeps_its_output(self):
-        assert ClaudeCLI().redact('a@b.io') == 'a@b.io'
 
 
 class TestRound1WorkersComeBack:
@@ -1849,11 +1487,6 @@ class TestRound1Survivors:
         assert wait_or_cancel(2.5, cancel) is False
         assert cancel.waits == [1, 1, 0.5]
 
-    def test_plain_text_before_stderr(self):
-        result = ProcessResult(1, 'plain', 'err')
-        assert str(CopilotCLI().classify_error(result)) == \
-            'copilot CLI exited with code 1: plain | err'
-
     def test_pause_event_data(self, tmp_path, fresh_tm, clock):
         task = tasks_module.TranslationTask('t', PROJECT, str(tmp_path), state='running',
                                             total=5)
@@ -1983,17 +1616,17 @@ class TestRound1Survivors:
 # --- review round 2 ----------------------------------------------------------------
 
 class _LimitedSleeper(SleeperBackend):
-    """Line 1's first call hits a rate limit once another call's child runs;
-    every other call is a real sleeping child."""
+    """Line 1's first call hits a rate limit once another call is in flight;
+    every other call stays in flight."""
 
-    def __init__(self, pid_dir):
-        super().__init__(pid_dir)
+    def __init__(self):
+        super().__init__()
         self.limited = False
 
     def complete(self, request, cancel):
         if '>Line 1.<' in request.messages[0].content and not self.limited:
             self.limited = True
-            _wait(lambda: self.pids())
+            _wait(lambda: self.calls())
             raise RateLimitError('limit', retry_after=30)
         return super().complete(request, cancel)
 
@@ -2002,28 +1635,25 @@ class TestRound2RunLevelPauseCancels:
     """Item 1: a pause for a run-level error ends the other calls in
     flight; after resume, pause and stop reach every call."""
 
-    def test_real_children(self, tmp_path, fresh_tm, clock, monkeypatch):
-        monkeypatch.setattr('src.llm.cli.run_process', real_run_process)
-        pid_dir = tmp_path / 'pids'
-        pid_dir.mkdir()
-        backend = _LimitedSleeper(str(pid_dir))
+    def test_calls_in_flight(self, tmp_path, fresh_tm, clock, monkeypatch):
+        backend = _LimitedSleeper()
         path = _make_project(tmp_path / 'projects', n=2)
         with use_fake_backend(backend):
             task = fresh_tm.start_translation(PROJECT, str(tmp_path / 'projects'),
                                               num_workers=2)
             _wait(lambda: task.state == 'paused' and task.resume_at is not None)
-            assert _gone(backend.pids()[0])  # the other worker's child
+            assert backend.gone(0)  # the other worker's call
             _wait(lambda: task.segment_queue.qsize() == 2)
             assert fresh_tm.resume_translation(PROJECT)
-            _wait(lambda: len(backend.pids()) == 3)
+            _wait(lambda: backend.calls() == 3)
             assert fresh_tm.pause_translation(PROJECT)
-            assert all(_gone(p) for p in backend.pids())
+            assert backend.gone()
             assert fresh_tm.resume_translation(PROJECT)
-            _wait(lambda: len(backend.pids()) == 5)
+            _wait(lambda: backend.calls() == 5)
             fresh_tm.stop_translation(PROJECT)
             task._coordinator.join(timeout=20)
             assert not task._coordinator.is_alive()  # stop did not hang
-        assert all(_gone(p) for p in backend.pids())
+        assert backend.gone()
         assert _statuses(path) == [SegmentStatus.PENDING] * 2
 
 
@@ -2205,16 +1835,16 @@ class TestRound2CliBackendUnderTheLock:
                 switched.append(1)
                 other = ProjectManager(path)
                 other.load()
-                other.set_model('gpt-6.2-sol', backend='copilot-cli')
+                other.set_model('gpt-6.2-sol', backend='copilot')
                 other.save()
             return real_acquire(self)
 
         monkeypatch.setattr(translate.ProjectLock, 'acquire', acquire)
         result = CliRunner().invoke(translate.cli, ['start', '--project', path,
-                                                    '-b', 'copilot-cli'])
+                                                    '-b', 'copilot'])
         assert result.exit_code == 0, result.output
         pm.load()
-        assert (pm.data.backend, pm.data.model) == ('copilot-cli', 'gpt-6.2-sol')
+        assert (pm.data.backend, pm.data.model) == ('copilot', 'gpt-6.2-sol')
 
 
 class TestRound2Minor:
@@ -2464,20 +2094,6 @@ class TestRound3:
         alive.set()
         keeper.join()
 
-    def test_unknown_option_is_unavailable(self):
-        """5."""
-        claude = ClaudeCLI().classify_error(
-            ProcessResult(1, '', "error: unknown option '--setting-sources'"))
-        assert type(claude) is BackendUnavailableError
-        assert str(claude) == ("claude CLI rejected an option (update it): "
-                               "error: unknown option '--setting-sources'")
-        copilot = CopilotCLI().classify_error(
-            ProcessResult(1, "error: unknown option '--no-color'", ''))
-        assert type(copilot) is BackendUnavailableError
-        assert type(ClaudeCLI().classify_error(
-            ProcessResult(1, '', 'unrecognized argument: -x'))) is BackendUnavailableError
-        assert type(ClaudeCLI().classify_error(ProcessResult(1, '', 'boom'))) is TransientError
-
     def test_save_failing_in_a_batch_reports_the_rest(self, tmp_path, fresh_tm, clock,
                                                        monkeypatch):
         """6. Deterministic batches: the first result is applied alone (the
@@ -2670,23 +2286,23 @@ class TestRound4Survivors:
         path = _make_project(tmp_path, n=2)
         pm = ProjectManager(path)
         pm.load()
-        pm.set_model('gpt-6.2-sol', backend='copilot-cli')
+        pm.set_model('gpt-6.2-sol', backend='copilot')
         pm.save()
         chosen = FakeBackend(responder=lambda r: like(r, '譯'))
         other = FakeBackend(responder=lambda r: like(r, '譯'))
-        monkeypatch.setitem(llm.BACKENDS, 'copilot-cli', lambda: chosen)
         with use_fake_backend(other):
+            monkeypatch.setitem(llm.BACKENDS, 'copilot', lambda: chosen)
             result = CliRunner().invoke(translate.cli, ['start', '--project', path,
                                                         '--workers', '2'])
         assert result.exit_code == 0, result.output
         assert len(chosen.requests) == 2 and other.requests == []
-        assert '使用模型：gpt-6.2-sol（copilot-cli）\n' in result.output
+        assert '使用模型：gpt-6.2-sol（copilot）\n' in result.output
 
     def test_model_line_without_a_backend(self, tmp_path):
         path = _make_project(tmp_path, n=1)
         with use_fake_backend(FakeBackend(responder=lambda r: like(r, '譯'))):
             result = CliRunner().invoke(translate.cli, ['start', '--project', path])
-        assert '使用模型：sonnet\n' in result.output
+        assert '使用模型：sonnet（fake）\n' in result.output
 
     def test_interrupt_saves_the_queued_results(self, tmp_path, monkeypatch):
         """Ctrl-C in the main loop: results already queued are applied and
