@@ -4,6 +4,15 @@ Newest first. Each pull request that changes `src/`, `translate.py` or
 `requirements*.txt` raises `src.__version__` and adds its entry here (see
 "Releases" in CLAUDE.md).
 
+## 2.0.2
+
+- Fix: a book whose package names no language (`dc:language` empty or missing)
+  is exported with one: `en` in the bilingual formats, `zh-TW` in
+  `chinese-only` (which filled an empty element but did not add a missing
+  one). Without it Kindle Previewer refuses the book (E23005); Send to Kindle
+  delivered such a book with a fixed layout (E016). Export the project again
+  to get a corrected file; nothing has to be translated again.
+
 ## 2.0.1
 
 - Housekeeping: the CLI version tests follow `src.__version__`, and README

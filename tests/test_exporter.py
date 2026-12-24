@@ -27,6 +27,19 @@ XHTML_NS = '{http://www.w3.org/1999/xhtml}'
 XML_LANG = '{http://www.w3.org/XML/1998/namespace}lang'
 BILINGUAL = ('bilingual-horizontal', 'bilingual-vertical')
 
+
+def _replace_language(epub, markup):
+    """Rewrite the book with `markup` in place of its dc:language element."""
+    with zipfile.ZipFile(epub) as src:
+        members = [(i, src.read(i)) for i in src.infolist()]
+    with zipfile.ZipFile(epub, 'w') as dst:
+        for info, data in members:
+            if info.filename == 'OEBPS/content.opf':
+                assert b'<dc:language>en</dc:language>' in data
+                data = data.replace(b'<dc:language>en</dc:language>', markup.encode())
+            dst.writestr(info, data)
+
+
 # Translations of the raw_epub fixture's segments (see test_segments_of_the_fixture)
 RAW_TRANSLATIONS = {
     'one_seg0001': '<h1 id="c1">守燈人</h1>',
@@ -1046,6 +1059,50 @@ class TestSurvivors:
         assert _body(z, 'OEBPS/Text/c.xhtml')[0].get('lang') == 'zh-TW'
         opf = z.read('OEBPS/content.opf').decode()
         assert '<dc:language>zh-TW</dc:language><dc:language>fr</dc:language>' in opf
+
+    @pytest.mark.parametrize('fmt', FORMATS)
+    @pytest.mark.parametrize('source, expected', [
+        ('<dc:language/>', '<dc:language>{}</dc:language>'),
+        ('<dc:language> </dc:language>', '<dc:language>{}</dc:language>'),
+        ('', '<dc:language>{}</dc:language>'),
+    ], ids=['empty', 'blank', 'missing'])
+    def test_package_without_a_language(self, tmp_path, fmt, source, expected):
+        chapter = xhtml('<p lang="en" class="k">Plain words.</p>')
+        epub = _raw_book(tmp_path, {'c': ('c.xhtml', chapter)}, nav=None, ncx=None)
+        _replace_language(epub, source)
+        project_dir = _project(tmp_path, epub, {'c_seg0001': '<p lang="en" class="k">字。</p>'})
+        _, z = _export(tmp_path, project_dir, fmt)
+        opf = z.read('OEBPS/content.opf').decode()
+        assert expected.format('zh-TW' if fmt == 'chinese-only' else 'en') in opf
+        root = parse_xml(opf.encode())
+        [language] = root.iter('{http://purl.org/dc/elements/1.1/}language')
+        assert language.getparent().tag == '{http://www.idpf.org/2007/opf}metadata'
+        # the translated paragraph's explicit source language is rewritten too
+        paragraphs = [p for p in _root(z, 'OEBPS/Text/c.xhtml').iter(XHTML_NS + 'p')
+                      if p.text == '字。']
+        assert [p.get('lang') for p in paragraphs] == ['zh-TW']
+
+    @pytest.mark.parametrize('fmt', BILINGUAL)
+    def test_a_later_language_is_kept(self, tmp_path, fmt):
+        epub = _raw_book(tmp_path)
+        languages = '<dc:language/><dc:language>fr</dc:language>'
+        _replace_language(epub, languages)
+        _, z = _export(tmp_path, _project(tmp_path, epub, RAW_TRANSLATIONS), fmt)
+        assert languages in z.read('OEBPS/content.opf').decode()
+
+    @pytest.mark.parametrize('metadata, tag', [
+        ('<metadata/>', 'metadata'),
+        ('<metadata><dc-metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+         '<dc:title>T</dc:title></dc-metadata></metadata>', 'dc-metadata'),
+        ('', None),
+    ])
+    def test_where_a_missing_language_is_added(self, metadata, tag):
+        opf = parse_xml(f'<package xmlns="http://www.idpf.org/2007/opf">{metadata}'
+                        '<manifest/></package>'.encode())
+        exporter._set_language(opf, 'en')
+        added = list(opf.iter('{http://purl.org/dc/elements/1.1/}language'))
+        assert [(e.text, e.prefix, etree.QName(e.getparent()).localname) for e in added] == (
+            [('en', 'dc', tag)] if tag else [])
 
     @pytest.mark.parametrize('chapter_id', ['nav', 'css'])
     def test_segments_of_a_navigation_or_non_xhtml_item(self, tmp_path, chapter_id):
