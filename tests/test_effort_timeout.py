@@ -24,6 +24,7 @@ from src.llm import (
     EFFORT_LEVELS, KNOWN_LEVELS, ModelInfo,
 )
 from src.llm.fake import FakeBackend
+from src.web import views
 from tests.conftest import CLAUDE_CALL, echo_call, like, reply_of, use_fake_backend
 from tests.test_runtime import PROJECT, _make_project, _wait, fresh_tm  # noqa: F401
 
@@ -672,7 +673,7 @@ global.fetch = async (url, options) => {
 };
 global.EventSource = class { addEventListener() {} close() {} };
 const page = require('fs').readFileSync(0, 'utf8');
-eval(require('fs').readFileSync('src/web/static/models.js', 'utf8') + page + '; global.translationController = translationController;');
+eval(require('fs').readFileSync(process.argv[2], 'utf8') + page + '; global.translationController = translationController;');
 const answer = async (status, body) => { while (!held.length) await tick(); held.shift()({status, body}); await tick(); };
 (async () => {
     const c = translationController();
@@ -728,8 +729,9 @@ const answer = async (status, body) => { while (!held.length) await tick(); held
         html = client.get(f'/project/{PROJECT}/translation').get_data(as_text=True)
         start = html.index('<script>\nconst PROVIDER_LABELS') + len('<script>')
         script = html[start:html.index('</script>', start)]
-        out = subprocess.run([node, '-e', self.HARNESS, scenario], input=script, cwd=ROOT,
-                             capture_output=True, text=True, timeout=30)
+        models = os.path.join(os.path.dirname(views.__file__), 'static', 'models.js')
+        out = subprocess.run([node, '-e', self.HARNESS, scenario, models], input=script,
+                             cwd=ROOT, capture_output=True, text=True, timeout=30)
         assert out.returncode == 0, out.stderr
         return json.loads(out.stdout)
 

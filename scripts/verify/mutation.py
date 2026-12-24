@@ -63,11 +63,18 @@ MUTMUT_VERSION = '3.8.1'
 RENAMED = 'epubtr'
 FILES = [
     'src/__init__.py', 'src/core/project.py', 'src/core/runcontrol.py', 'src/core/segmenter.py', 'src/core/translator.py',
-    'src/core/migrate.py', 'src/core/validation.py', 'src/core/events.py', 'src/core/stats.py',
+    'src/core/create.py', 'src/core/migrate.py', 'src/core/validation.py', 'src/core/events.py', 'src/core/stats.py',
     'src/core/proclog.py', 'src/epub/blocks.py', 'src/epub/extractor.py', 'src/epub/exporter.py',
     'src/glossary/glossary_manager.py', 'src/glossary/term_extractor.py',
     'src/llm/__init__.py', 'src/llm/base.py', 'src/llm/common.py', 'src/llm/claude_sdk.py',
-    'src/llm/copilot_models.py', 'src/llm/copilot_sdk.py', 'src/llm/fake.py', 'src/web/tasks.py', 'src/web/server.py', 'src/web/blueprints/export.py', 'src/web/blueprints/home.py',
+    'src/llm/copilot_models.py', 'src/llm/copilot_sdk.py', 'src/llm/fake.py',
+    'src/pdf/__init__.py', 'src/pdf/assemble.py', 'src/pdf/calls.py', 'src/pdf/epub_writer.py',
+    'src/pdf/extract.py', 'src/pdf/pages.py', 'src/pdf/pipeline.py', 'src/pdf/probe.py',
+    'src/pdf/project.py', 'src/pdf/readings.py', 'src/pdf/report.py', 'src/pdf/settings.py',
+    'src/pdf/structure.py', 'src/pdf/workdir.py', 'src/pdf/xhtml.py',
+    'src/web/conversion_tasks.py', 'src/web/views.py', 'src/web/blueprints/__init__.py',
+    'src/web/blueprints/conversion.py',
+    'src/web/tasks.py', 'src/web/server.py', 'src/web/blueprints/export.py', 'src/web/blueprints/home.py',
     'src/web/blueprints/glossary.py', 'src/web/blueprints/projects.py',
     'src/web/blueprints/review.py', 'src/web/blueprints/search.py', 'src/web/blueprints/stats.py',
     'src/web/blueprints/translation.py', 'translate.py',
@@ -80,7 +87,12 @@ FILES = [
     'scripts/verify/phase12_sdk_check.py', 'scripts/verify/run_records_check.py',
     'scripts/verify/pdf_image_check.py', 'scripts/verify/claude_sdk_check.py',
 ]
-MODULE_REF = re.compile(r'\bsrc\.(core|epub|web|glossary|llm)\b')
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# Every package of src/, read from the tree so that a new one is not forgotten.
+# Not any `src.<name>`: tests have variables named `src`.
+PACKAGES = sorted(e.name for e in os.scandir(os.path.join(ROOT, 'src'))
+                  if os.path.isfile(os.path.join(e.path, '__init__.py')))
+MODULE_REF = re.compile(rf"\bsrc\.({'|'.join(PACKAGES)})\b")
 OK = ('killed',)  # any other status, known or not, fails the run
 
 RUNNER = '''
