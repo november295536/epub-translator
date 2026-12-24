@@ -323,7 +323,8 @@ LLMBackend
   If any step fails the label is left unchanged.
 - **Language.** `chinese-only`: set `dc:language` and the root `lang` / `xml:lang` to `zh-TW`,
   and rewrite explicit source-language `lang` attributes on transformed elements. Bilingual:
-  leave the package and root language as the source language.
+  leave the package and root language as the source language; a package that names none gets
+  `en` (Kindle does not convert a book without a language).
 - **Failure handling.** A chapter or segment that fails verification is exported in the
   original language. Export returns a report (per chapter: translated, kept original, reason).
   One bad chapter never fails the whole export.

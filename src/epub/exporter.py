@@ -53,6 +53,8 @@ logger = logging.getLogger(__name__)
 
 FORMATS = ('chinese-only', 'bilingual-horizontal', 'bilingual-vertical')
 TARGET_LANG = 'zh-TW'
+SOURCE_LANG = 'en'  # of a book whose package names no language
+DC_NS = 'http://purl.org/dc/elements/1.1/'
 XML_LANG = '{http://www.w3.org/XML/1998/namespace}lang'
 EPUB_TYPE = '{http://www.idpf.org/2007/ops}type'
 NOTE_TYPES = frozenset({'footnote', 'endnote', 'rearnote', 'note'})
@@ -223,8 +225,7 @@ def _export(project_dir: str, output_path: str, fmt: str) -> ExportReport:
         raise ExportError(str(e)) from e
 
     epub3 = str(opf.get('version')).startswith('3')
-    languages = [e for e in opf.iter() if localname(e) == 'language']
-    src_lang = (languages[0].text or '').strip() if languages else ''
+    src_lang = _package_language(opf) or SOURCE_LANG
     names = {info.filename for info in zf.infolist()}
     css_path = None
     if fmt != 'chinese-only':
@@ -423,14 +424,35 @@ def _write_archive(zf, output_path: str, replaced: dict, css_path) -> None:
 
 # --- Package and TOC ----------------------------------------------------------
 
+def _package_language(opf) -> str:
+    """The first dc:language that has a value, or ''."""
+    values = ((el.text or '').strip() for el in opf.iter() if localname(el) == 'language')
+    return next((v for v in values if v), '')
+
+
+def _set_language(opf, language: str) -> None:
+    """The first dc:language becomes `language`; without one it is added
+    beside the other Dublin Core elements."""
+    el = next((e for e in opf.iter() if localname(e) == 'language'), None)
+    if el is None:
+        parent = next((e.getparent() for e in opf.iter(f'{{{DC_NS}}}*')), None)
+        if parent is None:
+            parent = next((e for e in opf if localname(e) == 'metadata'), None)
+        if parent is None:
+            return
+        el = etree.SubElement(parent, f'{{{DC_NS}}}language')
+    el.text = language
+
+
 def _package(opf, fmt: str, css_path, opf_path: str) -> bytes:
-    """The OPF: dc:language set for chinese-only; the bilingual stylesheet
-    registered in the manifest."""
+    """The OPF: dc:language set for chinese-only, and for the bilingual
+    formats when the source names none (Kindle refuses to convert a book
+    without a language and delivers it with a fixed layout, E016); the
+    bilingual stylesheet registered in the manifest."""
     if fmt == 'chinese-only':
-        for el in opf.iter():
-            if localname(el) == 'language':
-                el.text = TARGET_LANG
-                break
+        _set_language(opf, TARGET_LANG)
+    elif not _package_language(opf):
+        _set_language(opf, SOURCE_LANG)
     if css_path:
         manifest = next(el for el in opf.iter() if localname(el) == 'manifest')
         ids = {el.get('id') for el in opf.iter() if el.get('id') is not None}
