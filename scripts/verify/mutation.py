@@ -86,6 +86,7 @@ FILES = [
     'scripts/verify/phase8_extraction_compare.py', 'scripts/verify/phase8_brief_sample.py',
     'scripts/verify/phase12_sdk_check.py', 'scripts/verify/run_records_check.py',
     'scripts/verify/pdf_image_check.py', 'scripts/verify/claude_sdk_check.py',
+    'scripts/verify/kindle_check.py',
 ]
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 # Every package of src/, read from the tree so that a new one is not forgotten.

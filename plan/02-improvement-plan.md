@@ -460,6 +460,8 @@ Acceptance:
 - Every bilingual chapter that uses a bilingual class links a stylesheet that exists.
 - SVG attribute case is preserved.
 - `epubcheck`, where installed, reports no error that the source does not also have.
+- The package names a language, and no other known cause of a fixed layout on Kindle
+  (`scripts/verify/kindle_check.py`) appears that the source does not have.
 
 All of the above are one check script run on the exports of the 8 projects in all three formats
 (24 files), plus the same assertions as tests on the raw-ZIP fixtures. In addition one manual

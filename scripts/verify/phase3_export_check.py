@@ -23,6 +23,9 @@ directory, and checks every export against the project's source EPUB:
 - SVG attribute names keep their case (every attribute name on an SVG
   element of an output chapter occurs on an SVG element of the source
   chapter);
+- no known cause of a fixed layout on Kindle (kindle_check.py) that the source
+  does not have, compared by kind; a missing language fails in any case (the
+  exporter fills it in);
 - epubcheck, when it is on PATH, reports no error the source does not have,
   counted per message ID (ERROR and FATAL) as reported locations:
   chinese-only: the export's count is not above the source's;
@@ -74,6 +77,7 @@ sys.path.insert(0, ROOT)
 
 from lxml import etree  # noqa: E402
 
+from scripts.verify import kindle_check  # noqa: E402
 from src.core.migrate import migrate_project  # noqa: E402
 from src.core.project import ProjectManager, source_epub_path  # noqa: E402
 from src.epub.blocks import localname, serialize  # noqa: E402
@@ -263,6 +267,11 @@ def new_errors(source: Counter, export: Counter, factor: int) -> Counter:
                     if n > factor * source[i]})
 
 
+def kindle_codes(path: str) -> set:
+    """Causes found in the EPUB; pages that do not parse are reported elsewhere."""
+    return {code for code, _, _ in kindle_check.findings(path)} - {'unreadable_page'}
+
+
 def check_export(source: Archive, output_path: str, report, fmt: str, source_errors,
                  epubcheck: dict) -> list[str]:
     """Problems of one export (empty when it passes)."""
@@ -306,6 +315,9 @@ def check_export(source: Archive, output_path: str, report, fmt: str, source_err
     broken = broken_links(out, ncx) - broken_links(source, ncx)
     if broken:
         problems.append(f'{len(broken)} fragment links do not resolve')
+    kindle = kindle_codes(output_path) - (kindle_codes(source.zip.filename) - {'no_language'})
+    if kindle:
+        problems.append('Kindle: ' + ', '.join(sorted(kindle)))
     if source_errors is not None:
         errors = epubcheck_errors(output_path)
         epubcheck[fmt] = sum(errors.values())
