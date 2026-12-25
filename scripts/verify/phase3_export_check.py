@@ -25,7 +25,7 @@ directory, and checks every export against the project's source EPUB:
   chapter);
 - no known cause of a fixed layout on Kindle (kindle_check.py) that the source
   does not have, compared by kind; a missing language fails in any case (the
-  exporter fills it in);
+  exporter fills it in). Causes the source has are printed: the exports keep them;
 - epubcheck, when it is on PATH, reports no error the source does not have,
   counted per message ID (ERROR and FATAL) as reported locations:
   chinese-only: the export's count is not above the source's;
@@ -402,7 +402,8 @@ def check_copy(copy_dir: str, out_dir: str) -> tuple[dict, list[str]]:
     src_labels = toc_labels(source)
     source_errors = epubcheck_errors(source_file)
     result = {'exports': len(FORMATS), 'entries': len(src_labels), 'epubcheck': {},
-              'source_errors': source_errors}
+              'source_errors': source_errors,
+              'kindle': sorted(kindle_codes(source_file) - {'no_language'})}
     for fmt in FORMATS:  # chinese-only first: its counts are the project's
         output = os.path.join(out_dir, f'{fmt}.epub')
         report = export_project(copy_dir, output, fmt)
@@ -431,6 +432,10 @@ def epubcheck_text(r: dict) -> str:
     exports = '/'.join(str(r['epubcheck'][fmt]) for fmt in FORMATS)
     return (f", epubcheck errors source {sum(r['source_errors'].values())}"
             + (f' ({ids})' if ids else '') + f', exports {exports}')
+
+
+def kindle_text(r: dict) -> str:
+    return f", Kindle causes kept from the source: {', '.join(r['kindle'])}" if r['kindle'] else ''
 
 
 def kept_text(kept: Counter) -> str:
@@ -512,7 +517,7 @@ def run(args, names: list[str], work: str) -> int:
                 f"{r['translated'] + sum(r['kept'].values())}: as translation {r['translated']}, "
                 f"{kept_text(r['kept'])}, toc labels changed {r['labels']}/{r['entries']} "
                 f"({r['into']} into translated chapters)"
-                + epubcheck_text(r))
+                + epubcheck_text(r) + kindle_text(r))
         if problems:
             failed += 1
             print(f'FAIL {line}; ' + '; '.join(problems))

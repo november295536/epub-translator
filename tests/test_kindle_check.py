@@ -120,5 +120,6 @@ class TestExportCheck(_ExportCheckBase):
         lines = []
         monkeypatch.setattr('builtins.print', lambda *a: lines.append(a[0]))
         assert self._main(root) == 1
+        assert ', Kindle causes kept from the source: ops_switch; ' in lines[1]
         assert 'chinese-only: Kindle: no_language, svg_stretched;' in lines[1]
-        assert 'ops_switch' not in lines[1]
+        assert lines[1].count('ops_switch') == 1
