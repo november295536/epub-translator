@@ -23,9 +23,11 @@ def _book(path, body='<p>Text</p>', language='<dc:language>en</dc:language>', cs
             f'<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">{language}</metadata>'
             '<manifest><item id="gone" href="gone.xhtml" media-type="application/xhtml+xml"/>'
             '<item id="a" href="a.xhtml" media-type="application/xhtml+xml"/>'
-            '<item id="c" href="c.css" media-type="text/css"/></manifest>'
+            '<item id="c" href="c.css" media-type="text/css"/>'
+            '<item id="d" href="d.css" media-type="text/css"/></manifest>'
             '<spine><itemref idref="a"/></spine></package>'))
         z.writestr('OPS/c.css', css)
+        z.writestr('OPS/d.css', '.second { text-combine: horizontal }')
         z.writestr('OPS/a.xhtml', page or (
             '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:ops="http://www.idpf.org/2007/ops">'
             '<head><style>.inpage { text-combine: horizontal }</style></head>'
@@ -68,7 +70,7 @@ def test_markup(tmp_path, body, expected):
 
 @pytest.mark.parametrize('attribute, combined', [
     ('class="a tcy"', True), ('class="up"', True), ('class="std"', True),
-    ('class="inpage"', True), ('style="text-combine-upright: all"', True),
+    ('class="inpage"', True), ('class="second"', True), ('style="text-combine-upright: all"', True),
     ('class="num"', False), ('class="old"', False), ('class="plain"', False),
     ('class="x"', False), ('style="color: red"', False), ('', False),
 ])
@@ -125,7 +127,7 @@ class TestExportCheck(_ExportCheckBase):
 
     def test_compared_with_the_source(self, tmp_path, monkeypatch):
         """A cause the source has is not the export's, except the language."""
-        found = {'source': ['ops_switch', 'no_language'],
+        found = {'source': ['ops_switch', 'long_text_combine', 'no_language'],
                  'export': ['ops_switch', 'no_language', 'svg_stretched']}
         monkeypatch.setattr(kindle_check, 'findings', lambda path: [
             (c, 'm', 1) for c in found['export' if '/exports/' in path else 'source']])
@@ -133,6 +135,6 @@ class TestExportCheck(_ExportCheckBase):
         lines = []
         monkeypatch.setattr('builtins.print', lambda *a: lines.append(a[0]))
         assert self._main(root) == 1
-        assert ', Kindle causes kept from the source: ops_switch; ' in lines[1]
+        assert ', Kindle causes kept from the source: long_text_combine, ops_switch; ' in lines[1]
         assert 'chinese-only: Kindle: no_language, svg_stretched;' in lines[1]
         assert lines[1].count('ops_switch') == 1
