@@ -56,6 +56,10 @@ def test_one_named_language_is_enough(tmp_path):
     ('<svg xmlns="http://www.w3.org/2000/svg"/>', []),
     ('<ops:switch><ops:default><p>x</p></ops:default></ops:switch>',
      [('ops_switch', 'OPS/a.xhtml', 1)]),
+    ('<ops:switch/><ops:switch/>', [('ops_switch', 'OPS/a.xhtml', 2)]),
+    ('<!-- c --><p><i class="tcy">12345</i><i class="tcy">12345</i></p>',
+     [('long_text_combine', 'OPS/a.xhtml', 2)]),
+    (_svg('none meet'), [('svg_stretched', 'OPS/a.xhtml', 1)]),
     ('<switch/>', []),
 ])
 def test_markup(tmp_path, body, expected):
@@ -81,6 +85,13 @@ def test_unreadable_page_is_not_a_pass(tmp_path):
         ('unreadable_page', 'OPS/a.xhtml', 1)]
 
 
+def test_total_over_pages(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(kindle_check, 'findings', lambda path: [
+        ('ops_switch', 'a', 1), ('ops_switch', 'b', 2)])
+    assert kindle_check.main(['--anonymize', 'x']) == 1
+    assert capsys.readouterr().out == 'FAIL book-1: ops_switch 3\n'
+
+
 def test_output_and_exit_codes(tmp_path, capsys):
     good = _book(tmp_path / 'good.epub')
     bad = _book(tmp_path / 'bad.epub', _svg('none') * 2, language='')
@@ -93,6 +104,8 @@ def test_output_and_exit_codes(tmp_path, capsys):
         f'FAIL {bad}: no_language 1, svg_stretched 2',
         '  no_language 1: OPS/book.opf', '  svg_stretched 2: OPS/a.xhtml',
         f'PASS {good}: none of the known causes']
+    assert kindle_check.main([good, bad]) == 1  # a pass does not end the run
+    assert capsys.readouterr().out.count('FAIL') == 1
     assert kindle_check.main([str(broken), bad]) == 2
     assert capsys.readouterr().out.startswith(f'ERROR {broken}: not a readable EPUB (')
     assert kindle_check.main(['--anonymize', str(broken), bad, good]) == 2
