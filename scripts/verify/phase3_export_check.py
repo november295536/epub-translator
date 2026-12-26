@@ -267,18 +267,20 @@ def new_errors(source: Counter, export: Counter, factor: int) -> Counter:
                     if n > factor * source[i]})
 
 
-def repaired_pages(source: Archive) -> set:
+def repaired_pages(source: Archive, chinese: bool) -> set:
     """Pages of the source with markup the exporter repairs for Kindle."""
     return {member for code, member, _ in kindle_check.findings(source.zip.filename)
-            if code in ('svg_stretched', 'ops_switch')}
+            if code in ('svg_stretched', 'ops_switch')} | {
+        name for name in source.xhtml if chinese and source.tree(name) is not None
+        and any(localname(e) == 'caption' for e in source.tree(name).iter(etree.Element))}
 
 
-def repaired_differently(source: Archive, out: Archive, pages: set) -> int:
+def repaired_differently(source: Archive, out: Archive, pages: set, chinese: bool) -> int:
     """How many of the pages differ from the source in more than the repair."""
     count = 0
     for name in pages:
         root = parse_xml(source.zip.read(name))
-        _make_resizable(root)
+        _make_resizable(root, chinese)
         count += (out.tree(name) is None
                   or etree.tostring(root, method='c14n') != etree.tostring(out.tree(name),
                                                                            method='c14n'))
@@ -308,7 +310,7 @@ def check_export(source: Archive, output_path: str, report, fmt: str, source_err
     css = {p for p, mt, _ in out.manifest.values() if mt == 'text/css'} - source.names
     if len(css) > (0 if fmt == 'chinese-only' else 1):
         problems.append(f'{len(css)} stylesheets added')
-    repaired = repaired_pages(source)
+    repaired = repaired_pages(source, fmt == 'chinese-only')
     allowed = translated | repaired | {source.opf_path} | set(ncx) | set(navs) | css
     if out.names - source.names - css:
         problems.append(f'{len(out.names - source.names - css)} members added')
@@ -319,7 +321,8 @@ def check_export(source: Archive, output_path: str, report, fmt: str, source_err
                   if out.zip.read(name) != source.zip.read(name))
     if changed:
         problems.append(f'{changed} members outside the allowed set differ')
-    different = repaired_differently(source, out, repaired - translated - set(navs))
+    different = repaired_differently(source, out, repaired - translated - set(navs),
+                                     fmt == 'chinese-only')
     if different:
         problems.append(f'{different} repaired pages differ in more than the repair')
     problems += member_problems(source, out, allowed)

@@ -59,6 +59,7 @@ DC_NS = 'http://purl.org/dc/elements/1.1/'
 XML_LANG = '{http://www.w3.org/XML/1998/namespace}lang'
 EPUB_TYPE = '{http://www.idpf.org/2007/ops}type'
 NOTE_TYPES = frozenset({'footnote', 'endnote', 'rearnote', 'note'})
+CAPTION, TABLE, DIV = (f'{{http://www.w3.org/1999/xhtml}}{n}' for n in ('caption', 'table', 'div'))
 OPS_SWITCH = '{http://www.idpf.org/2007/ops}switch'
 OPS_DEFAULT = '{http://www.idpf.org/2007/ops}default'
 SVG_ROOT = '{http://www.w3.org/2000/svg}svg'
@@ -268,7 +269,7 @@ def _export(project_dir: str, output_path: str, fmt: str) -> ExportReport:
                 replaced[path] = toc
     for item_id, (path, media_type, _) in manifest.items():
         if media_type == XHTML_MEDIA_TYPE:
-            page = _resizable_page(zf, path, replaced.get(path))
+            page = _resizable_page(zf, path, replaced.get(path), fmt == 'chinese-only')
             if page is not None:
                 replaced[path] = page
                 if OPS_SWITCH not in {e.tag for e in parse_xml(page).iter()}:
@@ -455,14 +456,16 @@ def _set_language(opf, language: str) -> None:
     el.text = language
 
 
-def _make_resizable(root) -> bool:
+def _make_resizable(root, chinese: bool) -> bool:
     """Change the markup of a page that makes Kindle deliver the whole book
     without adjustable type ("Enhanced Typesetting: Not Supported"); True when
     something changed. An <svg> with preserveAspectRatio="none" (calibre's
     cover pages) is scaled in proportion instead of stretched. An
     <ops:switch> (removed from EPUB 3) becomes the content of its
     <ops:default>, which a reader without the special case shows anyway; one
-    without a default is left. Found with Kindle Previewer 4;
+    without a default is left. In a book whose language is zh-TW (`chinese`:
+    the chinese-only format) a table's <caption> does it too: its content
+    moves to a <div> in front of the table. Found with Kindle Previewer 4;
     scripts/verify/kindle_check.py looks for the same causes."""
     changed = False
     for svg in root.iter(SVG_ROOT):
@@ -475,6 +478,15 @@ def _make_resizable(root) -> bool:
             continue
         _unwrap(switch, default)
         changed = True
+    if chinese:
+        for caption in list(root.iter(CAPTION)):
+            table = caption.getparent()
+            if table is None or table.tag != TABLE or table.getparent() is None:
+                continue
+            caption.tail = None  # only white space may stand there
+            table.addprevious(caption)
+            caption.tag = DIV
+            changed = True
     return changed
 
 
@@ -495,7 +507,7 @@ def _unwrap(el, inner) -> None:
     parent[at:at + 1] = children
 
 
-def _resizable_page(zf, path: str, data):
+def _resizable_page(zf, path: str, data, chinese: bool):
     """New bytes of a page (`data`, or the source's member when None) that
     `_make_resizable` changes, else None. A page that cannot be read or
     written back stays as it is."""
@@ -505,7 +517,7 @@ def _resizable_page(zf, path: str, data):
         root = parse_xml(data)
     except (KeyError, EPUBError, etree.XMLSyntaxError):
         return None
-    if has_internal_subset(root, data) or not _make_resizable(root):
+    if has_internal_subset(root, data) or not _make_resizable(root, chinese):
         return None
     return _serialize(root)
 

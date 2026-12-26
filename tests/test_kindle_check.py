@@ -11,7 +11,7 @@ from src.epub.exporter import FORMATS
 from tests.test_exporter import (
     RAW_CHAPTER_ONE, RAW_CHAPTER_TWO, RAW_TRANSLATIONS, _export, _project, _raw_book,
 )
-from tests.test_verify_scripts import _edit, _export_projects, _ExportCheckBase, _tamper
+from tests.test_verify_scripts import _edit, _export_projects, _ExportCheckBase, _tamper, export_check
 
 CONTAINER = ('<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles>'
              '<rootfile full-path="OPS/book.opf"/></rootfiles></container>')
@@ -49,6 +49,15 @@ def _svg(value):
 def test_missing_language(tmp_path, language):
     assert kindle_check.findings(_book(tmp_path / 'b.epub', language=language)) == [
         ('no_language', 'OPS/book.opf', 1)]
+
+
+@pytest.mark.parametrize('language, found', [
+    ('zh-TW', True), ('zh-Hant-HK', True), ('zh', False), ('zh-CN', False), ('en', False)])
+def test_table_caption_by_language(tmp_path, language, found):
+    book = _book(tmp_path / 'b.epub', '<table><caption>T</caption><tr><td>x</td></tr></table>',
+                 f'<dc:language>{language}</dc:language>')
+    assert kindle_check.findings(book) == (
+        [('table_caption', 'OPS/a.xhtml', 1)] if found else [])
 
 
 def test_one_named_language_is_enough(tmp_path):
@@ -218,3 +227,28 @@ def test_exporter_repairs_a_translated_chapter(tmp_path, fmt):
     page = z.read('OEBPS/Text/one.xhtml').decode()
     assert 'xMidYMid meet' in page and '"none"' not in page
     assert next(c for c in report.chapters if c.chapter_id == 'one').translated
+
+
+TABLE = ('x<table class="t"> <caption id="c" class="k"><b>T</b> 1</caption> '
+         '<tr><td><table><caption>U</caption><tr><td>y</td></tr></table></td></tr></table>z')
+
+
+@pytest.mark.parametrize('fmt', FORMATS)
+def test_caption_moves_only_in_chinese_only(tmp_path, fmt):
+    moved = ('x<div id="c" class="k"><b>T</b> 1</div><table class="t"> '
+             '<tr><td><div>U</div><table><tr><td>y</td></tr></table></td></tr></table>z')
+    _, z = _export(tmp_path, _project(tmp_path, _cover_book(tmp_path, TABLE), RAW_TRANSLATIONS), fmt)
+    page = z.read('OEBPS/cover.xhtml')
+    if fmt != 'chinese-only':
+        assert page.decode() == PAGE.format(TABLE)
+        return
+    assert etree.tostring(etree.fromstring(page), method='c14n', exclusive=True) == etree.tostring(
+        etree.fromstring(PAGE.format(moved)), method='c14n', exclusive=True)
+    assert kindle_check.findings(str(tmp_path / f'{fmt}.epub')) == []
+
+
+def test_export_check_accepts_a_moved_caption(tmp_path, capsys):
+    root = tmp_path / 'projects'
+    root.mkdir()
+    _project(root, _cover_book(tmp_path, TABLE), RAW_TRANSLATIONS)
+    assert export_check.main(['--projects-dir', str(root), '--anonymize']) == 0

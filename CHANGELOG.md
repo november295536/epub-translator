@@ -10,7 +10,8 @@ Newest first. Each pull request that changes `src/`, `translate.py` or
   make Kindle deliver the whole book without adjustable font size or layout: an
   SVG picture set to be stretched (`preserveAspectRatio="none"`, in calibre's
   cover pages) is scaled in proportion, and an `<ops:switch>` is replaced by
-  its default content. Export a project again to get a corrected file.
+  its default content. In `chinese-only` a table's caption moves in front of
+  its table: in a book marked `zh-TW` a caption had the same effect. Export a project again to get a corrected file.
 
 ## 2.7.1
 
