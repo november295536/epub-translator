@@ -4,6 +4,15 @@ Newest first. Each pull request that changes `src/`, `translate.py` or
 `requirements*.txt` raises `src.__version__` and adds its entry here (see
 "Releases" in CLAUDE.md).
 
+## 2.7.2
+
+- Fix: exports no longer carry over two kinds of markup of the source that can
+  make Kindle deliver the whole book without adjustable font size or layout: an
+  SVG picture set to be stretched (`preserveAspectRatio="none"`, in calibre's
+  cover pages) is scaled in proportion, and an `<ops:switch>` is replaced by
+  its default content. In `chinese-only` a table's caption moves in front of
+  its table: in a book marked `zh-TW` a caption had the same effect. Export a project again to get a corrected file.
+
 ## 2.7.1
 
 - Fix: a book whose package names no language (`dc:language` empty or missing)

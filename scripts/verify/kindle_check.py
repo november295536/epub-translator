@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Kindle check: what kept a book from being resized on Kindle, looked for in EPUBs.
 
-Reads any EPUB (an export of this application or not) and reports the four
+Reads any EPUB (an export of this application or not) and reports the five
 causes found so far with Kindle Previewer 4, each isolated by converting the
 same book with only that thing changed:
 
@@ -14,9 +14,16 @@ same book with only that thing changed:
 - long_text_combine: more than MAX_COMBINED characters set in the space of
   one by a `text-combine` style (tate-chu-yoko, meant for "12" or "!?").
   Fix: take the class or style off that text.
+- table_caption: a table with a <caption> in a book whose first language is
+  zh-TW or zh-Hant (not zh, zh-CN, ja or en). Fix: put the caption's content in
+  front of the table.
 
-With one of the last three the book converts, but with "Enhanced Typesetting:
-Not Supported": the reader cannot change its font or layout.
+With one of the last four the book converts, but with "Enhanced Typesetting:
+Not Supported": the reader cannot change its font or layout. svg_stretched does
+not do this in every book (three calibre covers converted well with it; the
+same page with another picture did not); when it does was not found out.
+
+The exporter repairs all but long_text_combine.
 
 This is a list of known causes, not a proof: a book that passes can still be
 refused for another reason. The full test is Kindle Previewer on the whole
@@ -56,6 +63,7 @@ from src.epub.extractor import (  # noqa: E402
 
 DC_LANGUAGE = '{http://purl.org/dc/elements/1.1/}language'
 OPS_SWITCH = '{http://www.idpf.org/2007/ops}switch'
+CAPTION = '{http://www.w3.org/1999/xhtml}caption'
 SVG = '{http://www.w3.org/2000/svg}svg'
 # 2 characters convert well and 16 do not; between them nothing was measured.
 MAX_COMBINED = 4
@@ -76,7 +84,7 @@ def combining_classes(css: str) -> set:
     return out
 
 
-def page_findings(root, classes: set) -> Counter:
+def page_findings(root, classes: set, traditional: bool = False) -> Counter:
     """Finding codes of one parsed page, with how often each occurs."""
     found = Counter()
     for e in root.iter(etree.Element):
@@ -84,6 +92,8 @@ def page_findings(root, classes: set) -> Counter:
             found['svg_stretched'] += 1
         elif e.tag == OPS_SWITCH:
             found['ops_switch'] += 1
+        elif e.tag == CAPTION and traditional:
+            found['table_caption'] += 1
         if classes.intersection((e.get('class') or '').split()) or COMBINE.search(
                 e.get('style') or ''):
             if len(''.join(''.join(e.itertext()).split())) > MAX_COMBINED:
@@ -99,8 +109,10 @@ def findings(path: str) -> list:
         opf, manifest, _ = read_package(archive)
         names = set(archive.namelist())
         out = []
-        if not any((e.text or '').strip() for e in opf.iter(DC_LANGUAGE)):
+        languages = [v for e in opf.iter(DC_LANGUAGE) if (v := (e.text or '').strip())]
+        if not languages:
             out.append(('no_language', package_path(archive), 1))
+        traditional = bool(languages) and languages[0].lower().startswith(('zh-tw', 'zh-hant'))
         classes, pages = set(), {}
         for member, media_type, _ in manifest.values():
             if member not in names:
@@ -117,7 +129,7 @@ def findings(path: str) -> list:
                 if localname(e) == 'style':
                     classes |= combining_classes(e.text or '')
         for member, root in pages.items():
-            out += [(code, member, n) for code, n in page_findings(root, classes).items()]
+            out += [(code, member, n) for code, n in page_findings(root, classes, traditional).items()]
     return sorted(out)
 
 
