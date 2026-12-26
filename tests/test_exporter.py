@@ -431,13 +431,13 @@ class TestSvg:
     def test_viewbox_case_kept(self, tmp_path, fmt):
         chapter = xhtml('<div class="fig"><svg xmlns="http://www.w3.org/2000/svg" '
                         'xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 4 4" '
-                        'preserveAspectRatio="none"><image xlink:href="a.png"/></svg></div>'
+                        'preserveAspectRatio="xMidYMid meet"><image xlink:href="a.png"/></svg></div>'
                         '<p>Caption words.</p>')
         epub = _raw_book(tmp_path, {'c': ('c.xhtml', chapter)}, nav=None, ncx=None)
         project_dir = _project(tmp_path, epub, {'c_seg0001': '<p>圖說。</p>'})
         _, z = _export(tmp_path, project_dir, fmt)
         out = z.read('OEBPS/Text/c.xhtml').decode()
-        assert 'viewBox="0 0 4 4" preserveAspectRatio="none"' in out
+        assert 'viewBox="0 0 4 4" preserveAspectRatio="xMidYMid meet"' in out
         assert 'viewbox' not in out and 'xlink:href="a.png"' in out
 
 

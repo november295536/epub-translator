@@ -4,9 +4,14 @@ import re
 import zipfile
 
 import pytest
+from lxml import etree
 
 from scripts.verify import kindle_check
-from tests.test_verify_scripts import _export_projects, _ExportCheckBase
+from src.epub.exporter import FORMATS
+from tests.test_exporter import (
+    RAW_CHAPTER_ONE, RAW_CHAPTER_TWO, RAW_TRANSLATIONS, _export, _project, _raw_book,
+)
+from tests.test_verify_scripts import _edit, _export_projects, _ExportCheckBase, _tamper
 
 CONTAINER = ('<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles>'
              '<rootfile full-path="OPS/book.opf"/></rootfiles></container>')
@@ -125,16 +130,91 @@ class TestExportCheck(_ExportCheckBase):
         self._fails_with(tmp_path, capsys, monkeypatch, change,
                          'chinese-only: Kindle: no_language')
 
-    def test_compared_with_the_source(self, tmp_path, monkeypatch):
-        """A cause the source has is not the export's, except the language."""
-        found = {'source': ['ops_switch', 'long_text_combine', 'no_language'],
-                 'export': ['ops_switch', 'no_language', 'svg_stretched']}
-        monkeypatch.setattr(kindle_check, 'findings', lambda path: [
-            (c, 'm', 1) for c in found['export' if '/exports/' in path else 'source']])
+    def test_a_cause_from_the_source_fails_too(self, tmp_path, capsys, monkeypatch):
+        monkeypatch.setattr(kindle_check, 'findings', lambda path: [('long_text_combine', 'm', 1)])
         root = _export_projects(tmp_path / 'projects', schema_1=False)
-        lines = []
-        monkeypatch.setattr('builtins.print', lambda *a: lines.append(a[0]))
         assert self._main(root) == 1
-        assert ', Kindle causes kept from the source: long_text_combine, ops_switch; ' in lines[1]
-        assert 'chinese-only: Kindle: no_language, svg_stretched;' in lines[1]
-        assert lines[1].count('ops_switch') == 1
+        assert 'chinese-only: Kindle: long_text_combine;' in capsys.readouterr().out
+
+    @pytest.mark.parametrize('old, new, problem', [
+        (b'', b'', None),
+        (b'Cover', b'Other', 'chinese-only: 1 repaired pages differ in more than the repair'),
+        (b'xMidYMid meet', b'none', 'chinese-only: 1 repaired pages differ in more than the '
+         'repair; chinese-only: Kindle: svg_stretched')])
+    def test_repaired_page(self, tmp_path, capsys, monkeypatch, old, new, problem):
+        root = tmp_path / 'projects'
+        root.mkdir()
+        _project(root, _cover_book(tmp_path), RAW_TRANSLATIONS)
+        if old:
+            _tamper(monkeypatch, _edit('OEBPS/cover.xhtml', old, new))
+        assert self._main(root) == (1 if problem else 0)
+        line = capsys.readouterr().out.splitlines()[1]
+        assert line.split('; ', 1)[1:] == ([problem] if problem else [])
+
+
+PAGE = ('<html xmlns="http://www.w3.org/1999/xhtml" xmlns:o="http://www.idpf.org/2007/ops">'
+        '<head><title>Cover</title></head><body>{}</body></html>')
+
+
+def _cover_book(tmp_path, body=None, properties=None, member='OEBPS/cover.xhtml'):
+    page = PAGE.format(_svg('none') if body is None else body)
+    return _raw_book(tmp_path, extra={member: (
+        ('cover', 'cover.xhtml', 'application/xhtml+xml', properties), page)})
+
+
+def _switch(default):
+    return f'<o:switch><o:case required-namespace="x"><b>case</b></o:case>{default}</o:switch>'
+
+
+@pytest.mark.parametrize('body, expected', [
+    (_svg('none'), _svg('xMidYMid meet')),
+    ('a' + _switch('<o:default>b<i>c</i>d</o:default>') + 'e', 'ab<i>c</i>de'),
+    ('<p/>a' + _switch('<o:default>b</o:default>') + 'c<p/>', '<p/>abc<p/>'),
+    (_switch('<o:default><i/><b/></o:default>') + 'c', '<i/><b/>c'),
+    (_switch('<o:default>' + _switch('<o:default>x</o:default>') + '</o:default>'), 'x'),
+])
+@pytest.mark.parametrize('fmt', FORMATS)
+def test_exporter_repairs_an_untranslated_page(tmp_path, body, expected, fmt):
+    project = _project(tmp_path, _cover_book(tmp_path, body, 'switch svg'), RAW_TRANSLATIONS)
+    _, z = _export(tmp_path, project, fmt)
+    canonical = [etree.tostring(etree.fromstring(x), method='c14n', exclusive=True)
+                 for x in (z.read('OEBPS/cover.xhtml'), PAGE.format(expected))]
+    assert canonical[0] == canonical[1]
+    opf = z.read(next(n for n in z.namelist() if n.endswith('.opf'))).decode()
+    assert 'properties="svg"' in opf and 'switch' not in opf
+    assert kindle_check.findings(str(tmp_path / f'{fmt}.epub')) == []
+
+
+def test_only_property_switch_is_removed_whole(tmp_path):
+    project = _project(tmp_path, _cover_book(tmp_path, _switch('<o:default/>'), 'switch'),
+                       RAW_TRANSLATIONS)
+    _, z = _export(tmp_path, project, 'chinese-only')
+    opf = z.read(next(n for n in z.namelist() if n.endswith('.opf'))).decode()
+    assert 'properties="switch"' not in opf and 'properties=""' not in opf
+
+
+@pytest.mark.parametrize('page', [
+    PAGE.format('<p>Nothing  to  repair</p>' + _svg('xMinYMin meet')),
+    PAGE.format(_switch('')),
+    '<!DOCTYPE html [<!ENTITY a "b">]>' + PAGE.format(_svg('none')),
+    '<html><p></html>',
+])
+def test_page_left_byte_for_byte(tmp_path, page):
+    book = _raw_book(tmp_path, extra={'OEBPS/cover.xhtml': (
+        ('cover', 'cover.xhtml', 'application/xhtml+xml', 'switch'), page)})
+    _, z = _export(tmp_path, _project(tmp_path, book, RAW_TRANSLATIONS), 'chinese-only')
+    assert z.read('OEBPS/cover.xhtml').decode() == page
+    opf = z.read(next(n for n in z.namelist() if n.endswith('.opf'))).decode()
+    assert 'properties="switch"' in opf
+
+
+@pytest.mark.parametrize('fmt', FORMATS)
+def test_exporter_repairs_a_translated_chapter(tmp_path, fmt):
+    chapter = RAW_CHAPTER_ONE.replace('</body>', _svg('none') + '</body>')
+    assert chapter != RAW_CHAPTER_ONE
+    book = _raw_book(tmp_path, chapters={'one': ('one.xhtml', chapter),
+                                         'two': ('chapter%20two.xhtml', RAW_CHAPTER_TWO)})
+    report, z = _export(tmp_path, _project(tmp_path, book, RAW_TRANSLATIONS), fmt)
+    page = z.read('OEBPS/Text/one.xhtml').decode()
+    assert 'xMidYMid meet' in page and '"none"' not in page
+    assert next(c for c in report.chapters if c.chapter_id == 'one').translated

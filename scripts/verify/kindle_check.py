@@ -16,7 +16,11 @@ same book with only that thing changed:
   Fix: take the class or style off that text.
 
 With one of the last three the book converts, but with "Enhanced Typesetting:
-Not Supported": the reader cannot change its font or layout.
+Not Supported": the reader cannot change its font or layout. svg_stretched does
+not do this in every book (three calibre covers converted well with it; the
+same page with another picture did not); when it does was not found out.
+
+The exporter repairs no_language, svg_stretched and ops_switch.
 
 This is a list of known causes, not a proof: a book that passes can still be
 refused for another reason. The full test is Kindle Previewer on the whole

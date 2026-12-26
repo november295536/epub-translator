@@ -23,9 +23,9 @@ directory, and checks every export against the project's source EPUB:
 - SVG attribute names keep their case (every attribute name on an SVG
   element of an output chapter occurs on an SVG element of the source
   chapter);
-- no known cause of a fixed layout on Kindle (kindle_check.py) that the source
-  does not have, compared by kind; a missing language fails in any case (the
-  exporter fills it in). Causes the source has are printed: the exports keep them;
+- no known cause of a fixed layout on Kindle (kindle_check.py), in the source or
+  not; a page of the source with one that the exporter repairs may differ, and
+  is otherwise the same as the source's (unless it holds a translation);
 - epubcheck, when it is on PATH, reports no error the source does not have,
   counted per message ID (ERROR and FATAL) as reported locations:
   chinese-only: the export's count is not above the source's;
@@ -82,7 +82,7 @@ from src.core.migrate import migrate_project  # noqa: E402
 from src.core.project import ProjectManager, source_epub_path  # noqa: E402
 from src.epub.blocks import localname, serialize  # noqa: E402
 from src.epub.exporter import (  # noqa: E402
-    EPUB_TYPE, FORMATS, NCX_MEDIA_TYPE, _without_zip64, export_project,
+    EPUB_TYPE, FORMATS, NCX_MEDIA_TYPE, _make_resizable, _without_zip64, export_project,
 )
 from src.epub.extractor import (  # noqa: E402
     XHTML_MEDIA_TYPE, package_path, parse_xml, read_package,
@@ -267,6 +267,24 @@ def new_errors(source: Counter, export: Counter, factor: int) -> Counter:
                     if n > factor * source[i]})
 
 
+def repaired_pages(source: Archive) -> set:
+    """Pages of the source with markup the exporter repairs for Kindle."""
+    return {member for code, member, _ in kindle_check.findings(source.zip.filename)
+            if code in ('svg_stretched', 'ops_switch')}
+
+
+def repaired_differently(source: Archive, out: Archive, pages: set) -> int:
+    """How many of the pages differ from the source in more than the repair."""
+    count = 0
+    for name in pages:
+        root = parse_xml(source.zip.read(name))
+        _make_resizable(root)
+        count += (out.tree(name) is None
+                  or etree.tostring(root, method='c14n') != etree.tostring(out.tree(name),
+                                                                           method='c14n'))
+    return count
+
+
 def kindle_codes(path: str) -> set:
     """Causes found in the EPUB; pages that do not parse are reported elsewhere."""
     return {code for code, _, _ in kindle_check.findings(path)} - {'unreadable_page'}
@@ -290,7 +308,8 @@ def check_export(source: Archive, output_path: str, report, fmt: str, source_err
     css = {p for p, mt, _ in out.manifest.values() if mt == 'text/css'} - source.names
     if len(css) > (0 if fmt == 'chinese-only' else 1):
         problems.append(f'{len(css)} stylesheets added')
-    allowed = translated | {source.opf_path} | set(ncx) | set(navs) | css
+    repaired = repaired_pages(source)
+    allowed = translated | repaired | {source.opf_path} | set(ncx) | set(navs) | css
     if out.names - source.names - css:
         problems.append(f'{len(out.names - source.names - css)} members added')
     missing = source.names - out.names
@@ -300,6 +319,9 @@ def check_export(source: Archive, output_path: str, report, fmt: str, source_err
                   if out.zip.read(name) != source.zip.read(name))
     if changed:
         problems.append(f'{changed} members outside the allowed set differ')
+    different = repaired_differently(source, out, repaired - translated - set(navs))
+    if different:
+        problems.append(f'{different} repaired pages differ in more than the repair')
     problems += member_problems(source, out, allowed)
     if other_labels(out) != other_labels(source):
         problems.append('labels outside the table of contents changed')
@@ -315,7 +337,7 @@ def check_export(source: Archive, output_path: str, report, fmt: str, source_err
     broken = broken_links(out, ncx) - broken_links(source, ncx)
     if broken:
         problems.append(f'{len(broken)} fragment links do not resolve')
-    kindle = kindle_codes(output_path) - (kindle_codes(source.zip.filename) - {'no_language'})
+    kindle = kindle_codes(output_path)
     if kindle:
         problems.append('Kindle: ' + ', '.join(sorted(kindle)))
     if source_errors is not None:
@@ -402,8 +424,7 @@ def check_copy(copy_dir: str, out_dir: str) -> tuple[dict, list[str]]:
     src_labels = toc_labels(source)
     source_errors = epubcheck_errors(source_file)
     result = {'exports': len(FORMATS), 'entries': len(src_labels), 'epubcheck': {},
-              'source_errors': source_errors,
-              'kindle': sorted(kindle_codes(source_file) - {'no_language'})}
+              'source_errors': source_errors}
     for fmt in FORMATS:  # chinese-only first: its counts are the project's
         output = os.path.join(out_dir, f'{fmt}.epub')
         report = export_project(copy_dir, output, fmt)
@@ -432,10 +453,6 @@ def epubcheck_text(r: dict) -> str:
     exports = '/'.join(str(r['epubcheck'][fmt]) for fmt in FORMATS)
     return (f", epubcheck errors source {sum(r['source_errors'].values())}"
             + (f' ({ids})' if ids else '') + f', exports {exports}')
-
-
-def kindle_text(r: dict) -> str:
-    return f", Kindle causes kept from the source: {', '.join(r['kindle'])}" if r['kindle'] else ''
 
 
 def kept_text(kept: Counter) -> str:
@@ -517,7 +534,7 @@ def run(args, names: list[str], work: str) -> int:
                 f"{r['translated'] + sum(r['kept'].values())}: as translation {r['translated']}, "
                 f"{kept_text(r['kept'])}, toc labels changed {r['labels']}/{r['entries']} "
                 f"({r['into']} into translated chapters)"
-                + epubcheck_text(r) + kindle_text(r))
+                + epubcheck_text(r))
         if problems:
             failed += 1
             print(f'FAIL {line}; ' + '; '.join(problems))
