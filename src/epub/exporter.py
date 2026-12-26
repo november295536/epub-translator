@@ -483,8 +483,7 @@ def _make_resizable(root, chinese: bool) -> bool:
             table = caption.getparent()
             if table is None or table.tag != TABLE or table.getparent() is None:
                 continue
-            caption.tail = None  # only white space may stand there
-            table.addprevious(caption)
+            table.addprevious(caption)  # with the white space after it
             caption.tag = DIV
             changed = True
     return changed

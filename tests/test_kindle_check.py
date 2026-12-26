@@ -20,6 +20,11 @@ CSS = ('/* .old { text-combine: horizontal } */ .plain { color: red }\n'
        '.std { text-combine-upright: all } .num { text-combine-upright: digits 4 }')
 
 
+@pytest.fixture(autouse=True)
+def no_epubcheck(monkeypatch):
+    monkeypatch.setattr(export_check.shutil, 'which', lambda name: None)  # slow, not tested here
+
+
 def _book(path, body='<p>Text</p>', language='<dc:language>en</dc:language>', css=CSS, page=None):
     with zipfile.ZipFile(path, 'w') as z:
         z.writestr('META-INF/container.xml', CONTAINER)
@@ -54,10 +59,10 @@ def test_missing_language(tmp_path, language):
 @pytest.mark.parametrize('language, found', [
     ('zh-TW', True), ('zh-Hant-HK', True), ('zh', False), ('zh-CN', False), ('en', False)])
 def test_table_caption_by_language(tmp_path, language, found):
-    book = _book(tmp_path / 'b.epub', '<table><caption>T</caption><tr><td>x</td></tr></table>',
+    book = _book(tmp_path / 'b.epub', '<table><caption>T</caption><tr><td>x</td></tr></table>' * 2,
                  f'<dc:language>{language}</dc:language>')
     assert kindle_check.findings(book) == (
-        [('table_caption', 'OPS/a.xhtml', 1)] if found else [])
+        [('table_caption', 'OPS/a.xhtml', 2)] if found else [])
 
 
 def test_one_named_language_is_enough(tmp_path):
@@ -180,6 +185,7 @@ def _switch(default):
     ('a' + _switch('<o:default>b<i>c</i>d</o:default>') + 'e', 'ab<i>c</i>de'),
     ('<p/>a' + _switch('<o:default>b</o:default>') + 'c<p/>', '<p/>abc<p/>'),
     (_switch('<o:default><i/><b/></o:default>') + 'c', '<i/><b/>c'),
+    ('<p/>' + _switch('<o:default>b</o:default>'), '<p/>b'),
     (_switch('<o:default>' + _switch('<o:default>x</o:default>') + '</o:default>'), 'x'),
 ])
 @pytest.mark.parametrize('fmt', FORMATS)
@@ -227,6 +233,9 @@ def test_exporter_repairs_a_translated_chapter(tmp_path, fmt):
     page = z.read('OEBPS/Text/one.xhtml').decode()
     assert 'xMidYMid meet' in page and '"none"' not in page
     assert next(c for c in report.chapters if c.chapter_id == 'one').translated
+    plain = _raw_book(tmp_path, name='plain.epub')
+    _, z = _export(tmp_path, _project(tmp_path, plain, RAW_TRANSLATIONS, name='plain'), fmt, 'p.epub')
+    assert page.replace(_svg('xMidYMid meet'), '') == z.read('OEBPS/Text/one.xhtml').decode()
 
 
 TABLE = ('x<table class="t"> <caption id="c" class="k"><b>T</b> 1</caption> '
@@ -235,7 +244,7 @@ TABLE = ('x<table class="t"> <caption id="c" class="k"><b>T</b> 1</caption> '
 
 @pytest.mark.parametrize('fmt', FORMATS)
 def test_caption_moves_only_in_chinese_only(tmp_path, fmt):
-    moved = ('x<div id="c" class="k"><b>T</b> 1</div><table class="t"> '
+    moved = ('x<div id="c" class="k"><b>T</b> 1</div> <table class="t"> '
              '<tr><td><div>U</div><table><tr><td>y</td></tr></table></td></tr></table>z')
     _, z = _export(tmp_path, _project(tmp_path, _cover_book(tmp_path, TABLE), RAW_TRANSLATIONS), fmt)
     page = z.read('OEBPS/cover.xhtml')
@@ -252,3 +261,41 @@ def test_export_check_accepts_a_moved_caption(tmp_path, capsys):
     root.mkdir()
     _project(root, _cover_book(tmp_path, TABLE), RAW_TRANSLATIONS)
     assert export_check.main(['--projects-dir', str(root), '--anonymize']) == 0
+
+
+def test_what_cannot_be_repaired_does_not_stop_the_rest(tmp_path):
+    """A switch without default and a caption outside a table are left alone."""
+    body = ('<div><caption>stray</caption></div><table><caption>T</caption><tr><td>x</td></tr>'
+            '</table>' + _switch('<o:default>good</o:default>') + _switch(''))
+    book = _cover_book(tmp_path, body, 'scripted switch svg')
+    _, z = _export(tmp_path, _project(tmp_path, book, RAW_TRANSLATIONS), 'chinese-only')
+    page = z.read('OEBPS/cover.xhtml').decode()
+    assert '<div><caption>stray</caption></div><div>T</div><table>' in page
+    assert '</table>good<o:switch>' in page
+    opf = z.read(next(n for n in z.namelist() if n.endswith('.opf'))).decode()
+    assert 'properties="scripted switch svg"' in opf
+
+
+def test_only_the_repaired_page_loses_the_property(tmp_path):
+    pages = {f'OEBPS/{n}.xhtml': ((n, f'{n}.xhtml', 'application/xhtml+xml', 'scripted switch svg'),
+                                  PAGE.format(_switch(default)))
+             for n, default in (('good', '<o:default>x</o:default>'), ('bad', ''))}
+    book = _raw_book(tmp_path, extra=pages)
+    _, z = _export(tmp_path, _project(tmp_path, book, RAW_TRANSLATIONS), 'chinese-only')
+    opf = etree.fromstring(z.read(next(n for n in z.namelist() if n.endswith('.opf'))))
+    properties = {e.get('id'): e.get('properties') for e in opf.iter('{*}item')}
+    assert properties['good'] == 'scripted svg' and properties['bad'] == 'scripted switch svg'
+
+
+@pytest.mark.parametrize('body, fmt, problem', [
+    (_switch('<o:default>x</o:default>'), 'chinese-only', 'repaired pages differ'),
+    (TABLE, 'chinese-only', 'repaired pages differ'),
+    (TABLE, 'bilingual-vertical', 'members outside the allowed set differ'),
+    ('<p>x</p>', 'chinese-only', 'members outside the allowed set differ')])
+def test_export_check_sees_another_change(tmp_path, capsys, monkeypatch, body, fmt, problem):
+    root = tmp_path / 'projects'
+    root.mkdir()
+    _project(root, _cover_book(tmp_path, body), RAW_TRANSLATIONS)
+    _tamper(monkeypatch, _edit('OEBPS/cover.xhtml', b'Cover', b'Other'), (fmt,))
+    assert export_check.main(['--projects-dir', str(root), '--anonymize']) == 1
+    assert f'{fmt}: 1 {problem}' in capsys.readouterr().out
