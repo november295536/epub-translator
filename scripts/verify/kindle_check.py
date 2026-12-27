@@ -23,12 +23,12 @@ Not Supported": the reader cannot change its font or layout. svg_stretched does
 not do this in every book (three calibre covers converted well with it; the
 same page with another picture did not); when it does was not found out.
 
-The exporter repairs all but long_text_combine.
+The exporter repairs all but long_text_combine; scripts/kindle/repair.py repairs
+all five in any EPUB.
 
 This is a list of known causes, not a proof: a book that passes can still be
 refused for another reason. The full test is Kindle Previewer on the whole
-book (`KindlePreviewer4CLI BOOK --convert --output EXISTING_DIR`, then
-`Enhanced Typesetting` in Summary_Log.csv), and in the end the delivery
+book (scripts/kindle/previewer.py), and in the end the delivery
 itself. Approximations: a style is matched by the class names in the last part
 of its selector, in every stylesheet of the book, linked by the page or not.
 
@@ -58,7 +58,8 @@ from lxml import etree  # noqa: E402
 
 from src.epub.blocks import localname  # noqa: E402
 from src.epub.extractor import (  # noqa: E402
-    XHTML_MEDIA_TYPE, EPUBError, open_archive, package_path, parse_xml, read_package,
+    XHTML_MEDIA_TYPE, EPUBError, open_archive, package_path, parse_xml, read_member,
+    read_package,
 )
 
 DC_LANGUAGE = '{http://purl.org/dc/elements/1.1/}language'
@@ -84,6 +85,13 @@ def combining_classes(css: str) -> set:
     return out
 
 
+def combines_long_text(e, classes: set) -> bool:
+    """True when `e` sets more than MAX_COMBINED characters in the space of one."""
+    return (bool(classes.intersection((e.get('class') or '').split())
+                 or COMBINE.search(e.get('style') or ''))
+            and len(''.join(''.join(e.itertext()).split())) > MAX_COMBINED)
+
+
 def page_findings(root, classes: set, traditional: bool = False) -> Counter:
     """Finding codes of one parsed page, with how often each occurs."""
     found = Counter()
@@ -94,11 +102,42 @@ def page_findings(root, classes: set, traditional: bool = False) -> Counter:
             found['ops_switch'] += 1
         elif e.tag == CAPTION and traditional:
             found['table_caption'] += 1
-        if classes.intersection((e.get('class') or '').split()) or COMBINE.search(
-                e.get('style') or ''):
-            if len(''.join(''.join(e.itertext()).split())) > MAX_COMBINED:
-                found['long_text_combine'] += 1
+        if combines_long_text(e, classes):
+            found['long_text_combine'] += 1
     return found
+
+
+def languages(opf) -> list:
+    """The languages the package names, in order."""
+    return [v for e in opf.iter(DC_LANGUAGE) if (v := (e.text or '').strip())]
+
+
+def is_traditional(opf) -> bool:
+    """True when the book's first language is Traditional Chinese."""
+    return any(v.lower().startswith(('zh-tw', 'zh-hant')) for v in languages(opf)[:1])
+
+
+def read_pages(archive, manifest: dict) -> tuple:
+    """(pages, classes, unreadable): member -> root of every page that is
+    well-formed XML, the combining classes of every stylesheet of the book,
+    and the members of the pages that could not be parsed."""
+    names = set(archive.namelist())
+    classes, pages, unreadable = set(), {}, []
+    for member, media_type, _ in manifest.values():
+        if member not in names:
+            continue
+        if media_type == 'text/css':
+            classes |= combining_classes(read_member(archive, member).decode('utf-8', 'replace'))
+        elif media_type == XHTML_MEDIA_TYPE:
+            try:
+                pages[member] = parse_xml(read_member(archive, member))
+            except etree.XMLSyntaxError:
+                unreadable.append(member)
+    for root in pages.values():
+        for e in root.iter(etree.Element):
+            if localname(e) == 'style':
+                classes |= combining_classes(e.text or '')
+    return pages, classes, unreadable
 
 
 def findings(path: str) -> list:
@@ -107,29 +146,13 @@ def findings(path: str) -> list:
     checked. Raises EPUBError when the file is no readable EPUB."""
     with open_archive(path) as archive:
         opf, manifest, _ = read_package(archive)
-        names = set(archive.namelist())
-        out = []
-        languages = [v for e in opf.iter(DC_LANGUAGE) if (v := (e.text or '').strip())]
-        if not languages:
+        pages, classes, unreadable = read_pages(archive, manifest)
+        out = [('unreadable_page', member, 1) for member in unreadable]
+        if not languages(opf):
             out.append(('no_language', package_path(archive), 1))
-        traditional = bool(languages) and languages[0].lower().startswith(('zh-tw', 'zh-hant'))
-        classes, pages = set(), {}
-        for member, media_type, _ in manifest.values():
-            if member not in names:
-                continue
-            if media_type == 'text/css':
-                classes |= combining_classes(archive.read(member).decode('utf-8', 'replace'))
-            elif media_type == XHTML_MEDIA_TYPE:
-                try:
-                    pages[member] = parse_xml(archive.read(member))
-                except etree.XMLSyntaxError:
-                    out.append(('unreadable_page', member, 1))
-        for root in pages.values():
-            for e in root.iter(etree.Element):
-                if localname(e) == 'style':
-                    classes |= combining_classes(e.text or '')
         for member, root in pages.items():
-            out += [(code, member, n) for code, n in page_findings(root, classes, traditional).items()]
+            out += [(code, member, n)
+                    for code, n in page_findings(root, classes, is_traditional(opf)).items()]
     return sorted(out)
 
 
