@@ -49,7 +49,10 @@ original and the copy: the repair must add none.
     python3 scripts/kindle/previewer.py bisect BOOK-kindle.epub --keep DIR
 
 It prints the pages at fault and saves each as a small book. Tell the user how
-long it may take: roughly 2 × log2(pages) conversions for one bad page.
+long it may take: roughly 2 × log2(pages) conversions for one bad page, each
+shorter than the one before. Measured: a book of 370 pages with 7 bad ones took
+70 conversions, 20 minutes. So repair the known causes first, and run it in the
+background.
 
 Then find the element, one change at a time on the small book, converting after
 each: first the book's language set to `en`, then the page's unusual elements

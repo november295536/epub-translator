@@ -1,6 +1,7 @@
 """Tests for scripts/kindle/ (repair.py, previewer.py). Kindle Previewer itself
 is never started: a stand-in program writes what it would."""
 
+import fcntl
 import os
 import stat
 import subprocess
@@ -122,6 +123,56 @@ def test_combining_style_is_removed(style, left):
     assert root[0].get('style') == left
 
 
+def _rewrite(path, member, change):
+    """The book with one member changed."""
+    with zipfile.ZipFile(path) as z:
+        members = {n: z.read(n).decode() for n in z.namelist()}
+    members[member] = change(members[member])
+    with zipfile.ZipFile(path, 'w') as z:
+        for name, data in members.items():
+            z.writestr(name, data)
+
+
+@pytest.mark.parametrize('body, dropped', [
+    ('<ops:switch><ops:default>x</ops:default></ops:switch>', True),
+    ('<ops:switch/>' + _svg('none'), False)])
+def test_switch_property_goes_with_the_last_switch(tmp_path, body, dropped):
+    book = _book(tmp_path / 'b.epub', body)
+    _rewrite(book, 'OPS/book.opf', lambda s: s.replace('id="a"', 'id="a" properties="switch"'))
+    repair.repair(book, str(tmp_path / 'o.epub'))
+    assert ('switch' not in _page(tmp_path / 'o.epub', 'OPS/book.opf')) == dropped
+
+
+def test_package_with_internal_subset_is_refused(tmp_path, capsys):
+    book = _book(tmp_path / 'b.epub', language='')
+    _rewrite(book, 'OPS/book.opf', lambda s: '<!DOCTYPE package [<!ENTITY x "y">]>' + s)
+    assert repair.main([book, '--language', 'en']) == 2
+    assert 'internal subset' in capsys.readouterr().out
+    assert os.listdir(tmp_path) == ['b.epub']
+
+
+def test_pages_after_one_left_alone_are_repaired(tmp_path):
+    page = ('<html xmlns="http://www.w3.org/1999/xhtml"><body>' + _svg('none') + '</body></html>')
+    book = _book(tmp_path / 'b.epub', page='<!DOCTYPE html [<!ENTITY x "y">]>' + page)
+    _rewrite(book, 'OPS/book.opf', lambda s: s.replace(
+        '<item id="c"', '<item id="z" href="z.xhtml" media-type="application/xhtml+xml"/><item id="c"'))
+    with zipfile.ZipFile(book, 'a') as z:
+        z.writestr('OPS/z.xhtml', page)
+    assert repair.repair(book, str(tmp_path / 'o.epub')) == ['OPS/z.xhtml']
+
+
+def test_other_classes_are_kept():
+    root = etree.fromstring('<p><!-- c --><i class="a tcy b">12345</i></p>')
+    assert repair.uncombine(root, {'tcy'})
+    assert root[1].get('class') == 'a b'
+
+
+def test_only_the_first_language_counts(tmp_path):
+    book = _book(tmp_path / 'b.epub', '<table><caption>T</caption></table>',
+                 '<dc:language>en</dc:language>' + TW)
+    assert kindle_check.findings(book) == []
+
+
 # --- previewer ----------------------------------------------------------------
 
 HEAD = ('"Book Name","Enhanced Typesetting Status","Conversion Status","Error Count"\n')
@@ -140,6 +191,8 @@ z = zipfile.ZipFile(book)
 text = ''.join(z.read(n).decode() for n in z.namelist() if n.endswith('.xhtml'))
 if 'REFUSE' in text:
     print('Error E23005: x')
+    os.mkdir(out + '/Logs')
+    open(out + '/Logs/b_log.csv', 'w', encoding='utf-8-sig').write('"E24001","y"')
 elif 'SILENT' not in text:
     answer = 'Not Supported' if 'BAD' in text else 'Supported'
     open(out + '/Summary_Log.csv', 'w', encoding='utf-8-sig').write(
@@ -189,7 +242,7 @@ def test_convert_answers(tmp_path, program, capsys):
     lines = capsys.readouterr().out.splitlines()
     assert [line.split(':')[0].split(' ')[0] for line in lines] == [
         'PASS', 'FAIL', 'PASS', 'FAIL', 'ERROR', 'FAIL']
-    assert 'refused E23005' in lines[3]
+    assert 'refused E23005 E24001 ' in lines[3]
 
 
 def test_too_little_memory_is_no_answer(tmp_path, program, monkeypatch, capsys):
@@ -197,6 +250,56 @@ def test_too_little_memory_is_no_answer(tmp_path, program, monkeypatch, capsys):
     monkeypatch.setattr(previewer, 'MEMORY_WAIT_SECONDS', 0)
     assert previewer.main(['convert', _pages(tmp_path / 'b.epub', ['ok'])]) == 2
     assert 'only 34%' in capsys.readouterr().out
+
+
+def test_waits_until_the_memory_is_free(monkeypatch):
+    free, slept = [10, 34, 35, 90], []
+    monkeypatch.setattr(previewer, 'free_percent', lambda: free.pop(0))
+    monkeypatch.setattr(previewer.time, 'sleep', slept.append)
+    previewer.wait_for_memory()
+    assert free == [90] and len(slept) == 2
+
+
+@pytest.mark.parametrize('text, free', [
+    ('x 1\nSystem-wide memory free percentage: 37%\n', 37), ('nothing', None)])
+def test_free_memory_is_read(monkeypatch, text, free):
+    monkeypatch.setattr(previewer, '_output', lambda *command: text)
+    if free is None:
+        with pytest.raises(previewer.PreviewerError, match='memory'):
+            previewer.free_percent()
+    else:
+        assert previewer.free_percent() == free
+
+
+def test_output_of_a_command():
+    assert previewer._output('sh', '-c', 'echo " a "; echo err >&2') == 'a'
+    with pytest.raises(previewer.PreviewerError, match='^sh failed: last$'):
+        previewer._output('sh', '-c', 'echo first >&2; echo last >&2; exit 1')
+    with pytest.raises(previewer.PreviewerError, match='^no-such-program failed: .'):
+        previewer._output('no-such-program')
+
+
+def test_conversions_hold_one_lock(program, tmp_path):
+    with previewer.one_at_a_time():
+        with open(tmp_path / 'cache' / 'kindle-previewer.lock') as f:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with open(tmp_path / 'cache' / 'kindle-previewer.lock') as f:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def test_program_that_ignores_the_stop_is_killed(tmp_path, program, monkeypatch):
+    program.write_text(f"""#!{sys.executable}
+import signal, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+time.sleep(30)
+""")
+    monkeypatch.setattr(previewer, 'TIMEOUT_SECONDS', 2)
+    monkeypatch.setattr(previewer, 'STOP_SECONDS', 0.2)
+    start = previewer.time.monotonic()
+    with pytest.raises(previewer.PreviewerError, match='no result'):
+        previewer.convert(_pages(tmp_path / 'b.epub', ['ok']))
+    assert previewer.time.monotonic() - start < 20
 
 
 def test_time_out_stops_the_whole_group(tmp_path, program, monkeypatch):
@@ -260,6 +363,7 @@ def test_part_has_one_table_of_contents_entry(tmp_path):
         opf = z.read('OPS/b.opf').decode()
         assert 'p1' not in opf and 'p3' not in opf and 'guide' not in opf and '"p2"' in opf
         assert 'page-map' not in opf
+        assert '<itemref idref="p2"/>' in opf and 'id="nav"' in opf and 'id="ncx"' in opf
         assert z.read('OPS/toc.ncx').decode().endswith(
             '<ncx><navMap><navPoint id="start" playOrder="1"><navLabel><text>Start</text></navLabel>'
             '<content src="t/p2.xhtml"/></navPoint></navMap></ncx>')
@@ -277,7 +381,7 @@ def _setup(monkeypatch, tmp_path, signer):
                         lambda p: not str(p).startswith('/Applications') and real(p))
 
     def output(*command):
-        calls.append(command[:2])
+        calls.append(command)
         if command[0] == 'brew':
             return str(tmp_path / 'x.pkg')
         if command[1] == '--check-signature':
@@ -293,7 +397,12 @@ def _setup(monkeypatch, tmp_path, signer):
 def test_setup_and_clean(monkeypatch, tmp_path):
     calls = _setup(monkeypatch, tmp_path, 'AMZN Mobile LLC')
     assert previewer.main(['setup']) == 0
-    assert ('brew', 'fetch') in calls
+    package = str(tmp_path / 'x.pkg')
+    assert calls[:3] == [('brew', '--cache', '--cask', 'kindle-previewer'),
+                         ('brew', 'fetch', '--cask', 'kindle-previewer'),
+                         ('pkgutil', '--check-signature', package)]
+    assert calls[3][:3] == ('pkgutil', '--expand-full', package)
+    assert calls[3][3].startswith(str(tmp_path / 'kp'))  # same disk: renamed, not copied
     assert previewer.find_program() == str(tmp_path / 'kp' / previewer.PROGRAM)
     assert os.listdir(tmp_path / 'kp') == [previewer.APP]
     n = len(calls)

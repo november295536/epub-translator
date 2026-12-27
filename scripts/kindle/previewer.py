@@ -63,6 +63,7 @@ PROGRAM = os.path.join(APP, 'Contents', 'MacOS', 'KindlePreviewer4CLI')
 MIN_FREE_PERCENT = 35
 MEMORY_WAIT_SECONDS = 300
 TIMEOUT_SECONDS = 900
+STOP_SECONDS = 10  # from SIGTERM to SIGKILL
 SUPPORTED, NOT_SUPPORTED = 'Supported', 'Not Supported'
 
 
@@ -157,7 +158,7 @@ def _run(command: list, log: str) -> None:
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(process.pid, signal.SIGTERM)
             try:
-                process.wait(10)
+                process.wait(STOP_SECONDS)
             except subprocess.TimeoutExpired:
                 os.killpg(process.pid, signal.SIGKILL)
                 process.wait()
